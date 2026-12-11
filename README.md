@@ -78,10 +78,12 @@ python3 -m http.server 8000
   only radial velocity, so you swing around the anchor instead of sliding to it.
 - First-person feel: head bob with footsteps, landing dip, strafe roll, sprint FOV
   kick, recoil, screen shake, hurt flash and a launcher viewmodel with muzzle light.
-- Gradient sky dome lerping day to night, per-building window flicker, a looping
-  wind-noise ambience bed, explosions whose shake scales with distance, and a
-  brief hit-stop slow-motion on nearby blasts. Rival crews are low-poly humanoids
-  with a walk cycle that avoid walls and aim at facades, not building centers.
+- Gradient sky dome lerping day to night with sun and moon discs, per-building
+  window flicker, a looping wind-noise ambience bed, explosions whose shake
+  scales with distance, and a brief hit-stop slow-motion on nearby blasts.
+  Rival crews are low-poly humanoids with a walk cycle that avoid walls and aim
+  at facades, not building centers. The harbor water is a vertex-displaced swell
+  so the sun glints move.
 - Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
   pointer-lock mouse look with arrow-key fallback.
 - Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,

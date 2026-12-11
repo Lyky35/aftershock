@@ -298,6 +298,7 @@ const player = { pos: new THREE.Vector3(0, 0, 58), vel: new THREE.Vector3(), hea
 let health = 100, dmgScore = 0, trainScore = 0, safeScore = 0;
 let fireCd = 0, rebuildT = 0, hurtCd = 0, trainCd = 0, hornT = 6, hintT = 14, hurtFlash = 0;
 let bobT = 0, stepT = 0, camDip = 0, camRoll = 0, vmKick = 0, muzzleT = 0, strafeInput = 0;
+const waterT = { value: 0 };
 const fallingQ = [], rubble = [];
 
 // Windows: one canvas of concrete with a row of windows, some lit. The lit ones
@@ -431,9 +432,18 @@ function buildHarbor(cx, cz) {
 
 function buildWater() {
   const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(140, 400),
-    new THREE.MeshStandardMaterial({ color: '#12283f', roughness: 0.25, metalness: 0.55 }),
+    new THREE.PlaneGeometry(140, 400, 36, 110),
+    new THREE.MeshStandardMaterial({ color: '#1b3a55', roughness: 0.3, metalness: 0.4 }),
   );
+  // Gentle swell: three sine waves displace the grid so the sun glints move.
+  const mat = water.material;
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uT = waterT;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uT;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        transformed.z += (sin(transformed.x * 0.3 + uT * 1.25) + sin(transformed.y * 0.21 - uT * 0.8) + sin((transformed.x + transformed.y) * 0.11 + uT * 0.5)) * 0.18;`);
+  };
   water.rotation.x = -Math.PI / 2;
   water.position.set(134, 0.04, 0);
   water.receiveShadow = true;
@@ -945,7 +955,18 @@ function buildSky() {
   const dome = new THREE.Mesh(new THREE.SphereGeometry(300, 24, 12), skyMat);
   dome.frustumCulled = false;
   scene.add(dome);
+  // Sun and moon discs hanging in the dome, cross-fading with night.
+  const disc = (color, scale, x, y, z) => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: blobTex, color, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+    s.scale.setScalar(scale);
+    s.position.set(x, y, z);
+    scene.add(s);
+    return s;
+  };
+  sunDisc = disc('#ffdf9e', 52, 133, 232, 83);
+  moonDisc = disc('#cfd9ff', 26, -150, 185, -95);
 }
+let sunDisc = null, moonDisc = null;
 
 const bots = [];
 function makeCrewMember(color) {
@@ -1057,6 +1078,8 @@ function applyDayNight(k) {
   hemi.intensity = 1.05 - 0.73 * k;
   winLevel = 0.35 + 0.75 * k;
   if (starMat) starMat.opacity = 0.9 * k;
+  if (sunDisc) sunDisc.material.opacity = 0.85 * (1 - k);
+  if (moonDisc) moonDisc.material.opacity = 0.8 * k;
 }
 
 function rebuildCity() {
@@ -1552,6 +1575,10 @@ function updatePlayer(dt) {
     if (bobT - stepT > Math.PI) {
       stepT = bobT;
       noise(0.045, 0.03 + hSpeed * 0.004, 700 + random() * 350);
+      if (hSpeed > 8) {
+        _v1.set(player.pos.x, 0.12, player.pos.z);
+        emitDust(_v1, 1, 0.5);
+      }
     }
   }
 
@@ -1797,6 +1824,7 @@ function draw(dt) {
   updateFlashes(dt);
 
   const now = performance.now();
+  waterT.value = now * 0.001;
   for (const m of windowMats) {
     const u = m.userData;
     m.emissiveIntensity = winLevel * (0.9 + 0.1 * Math.sin(now * 0.001 * u.spd + u.ph));
