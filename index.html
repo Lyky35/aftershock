@@ -1854,6 +1854,7 @@ function draw(dt) {
     lineMesh.visible = false;
   }
 
+  launcherView.visible = state === 'playing';
   if (state === 'title') {
     const t = now / 1000 * 0.08;
     camera.position.set(Math.sin(t) * 95, 55, Math.cos(t) * 95);
