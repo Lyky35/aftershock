@@ -56,9 +56,10 @@ python3 -m http.server 8000
   piles block a street until another blast clears them. Hold `X` near rubble to
   rebuild the block.
 - **Rounds & rivals:** five minutes a round. Daylight fades to night over the last
-  stretch (lit windows and bloom take over), two rival crews fly around blasting
-  blocks for their own damage score, and when the clock hits zero the city rebuilds
-  and the next round starts. Most damage in the round wins it.
+  stretch (lit windows and bloom take over), two rival crews walk the streets in
+  powered exo-suits blasting facades for their own damage score, and when the
+  clock hits zero the city rebuilds and the next round starts. Most damage in the
+  round wins it.
 - **Districts:** the tower downtown, the extraction plaza, a street market with
   stalls and crates, and a working harbor — pier, crane, container stacks and a
   ship off the coast.
@@ -78,7 +79,9 @@ python3 -m http.server 8000
 - First-person feel: head bob with footsteps, landing dip, strafe roll, sprint FOV
   kick, recoil, screen shake, hurt flash and a launcher viewmodel with muzzle light.
 - Gradient sky dome lerping day to night, per-building window flicker, a looping
-  wind-noise ambience bed, and explosions whose shake scales with distance.
+  wind-noise ambience bed, explosions whose shake scales with distance, and a
+  brief hit-stop slow-motion on nearby blasts. Rival crews are low-poly humanoids
+  with a walk cycle that avoid walls and aim at facades, not building centers.
 - Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
   pointer-lock mouse look with arrow-key fallback.
 - Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,

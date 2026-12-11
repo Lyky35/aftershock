@@ -278,7 +278,7 @@ function startAmbience() {
 }
 
 const $ = id => document.getElementById(id);
-let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
+let state = 'title', score = 0, best = saved.get('best', null), shake = 0, hitStop = 0;
 let _helpFrom = 'title';// =============================================================================
 // THE GAME — Aftershock: a first-person heist sandbox. Blow floors out of the
 // city, grapple to the tower roof, steal the safe, wreck the money train, and
@@ -779,6 +779,7 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   flashFlicker = 0.35;
   const near = Math.max(0, 1 - point.distanceTo(player.pos) / 70);
   shake = Math.min(1, shake + (0.45 + radius * 0.03) * near);
+  if (near > 0.45 && radius > 4) hitStop = Math.max(hitStop, 0.05 + near * 0.05);  // impact freeze on nearby blasts
   noise(0.55, 0.5, 480);
   noise(0.22, 0.3, 2600);                          // crackle on top of the boom
   sound(72, 0.4, 'sine', 30, 0.5);
@@ -947,36 +948,97 @@ function buildSky() {
 }
 
 const bots = [];
+function makeCrewMember(color) {
+  const g = new THREE.Group();
+  const suit = new THREE.MeshStandardMaterial({ color: '#3a4664', roughness: 0.75 });
+  const accent = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.3 });
+  const add = (mesh, x, y, z) => { mesh.position.set(x, y, z); mesh.castShadow = true; g.add(mesh); return mesh; };
+  const torso = add(new THREE.Mesh(unitBox, suit), 0, 1.15, 0); torso.scale.set(0.52, 0.72, 0.3);
+  const head = add(new THREE.Mesh(unitBox, suit), 0, 1.72, 0); head.scale.setScalar(0.3);
+  add(new THREE.Mesh(unitBox, accent), 0, 1.74, 0.16).scale.set(0.24, 0.08, 0.05);   // visor
+  add(new THREE.Mesh(unitBox, accent), 0, 1.3, 0).scale.set(0.54, 0.1, 0.32);         // chest stripe
+  const mkLimb = (x, yTop, w, h, mat) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, yTop, 0);
+    const m = new THREE.Mesh(unitBox, mat);
+    m.scale.set(w, h, w);
+    m.position.y = -h / 2;
+    m.castShadow = true;
+    pivot.add(m);
+    g.add(pivot);
+    return pivot;
+  };
+  const armL = mkLimb(-0.34, 1.45, 0.14, 0.6, suit);
+  const armR = mkLimb(0.34, 1.45, 0.14, 0.6, suit);
+  const legL = mkLimb(-0.14, 0.8, 0.16, 0.8, suit);
+  const legR = mkLimb(0.14, 0.8, 0.16, 0.8, suit);
+  return { group: g, armL, armR, legL, legR, phase: random() * 6.28 };
+}
 function buildBots() {
   for (let i = 0; i < 2; i++) {
     const color = i ? PALETTE.magenta : PALETTE.cyan;
-    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.6 }));
-    mesh.position.set(i ? 24 : -24, 10, i ? 24 : -24);
-    scene.add(mesh);
-    bots.push({ name: i ? 'RIVAL-B' : 'RIVAL-A', score: 0, mesh, pos: mesh.position.clone(), home: mesh.position.clone(), target: new THREE.Vector3(0, 1.4, 0), idle: 2 + i * 2 });
+    const crew = makeCrewMember(color);
+    crew.group.position.set(i ? 24 : -24, 0, i ? 24 : -24);
+    crew.group.rotation.y = i ? Math.PI : 0;
+    scene.add(crew.group);
+    bots.push({ name: i ? 'RIVAL-B' : 'RIVAL-A', score: 0, crew, mesh: crew.group, pos: crew.group.position.clone(), home: crew.group.position.clone(), target: new THREE.Vector3(0, 0, 0), idle: 2 + i * 2 });
   }
 }
 
 function pickBotTarget(b) {
   const t = buildings[Math.floor(random() * buildings.length)];
-  b.target.set(t.cx + (random() - 0.5) * t.w, 1.4, t.cz + (random() - 0.5) * t.d);
+  // Aim at a facade point, not the center, so crews blast walls instead of hugging them.
+  const side = (random() * 4) | 0;
+  const ox = side === 0 ? t.w / 2 + 1.1 : side === 1 ? -t.w / 2 - 1.1 : (random() - 0.5) * t.w * 0.6;
+  const oz = side === 2 ? t.d / 2 + 1.1 : side === 3 ? -t.d / 2 - 1.1 : (random() - 0.5) * t.d * 0.6;
+  b.target.set(t.cx + ox, 0, t.cz + oz);
 }
 
 function updateBots(dt) {
   for (const b of bots) {
-    b.mesh.rotation.y += dt * 3;
-    b.mesh.rotation.x += dt * 2;
-    if (b.idle > 0) { b.idle -= dt; continue; }
-    _v1.copy(b.target).sub(b.pos);
-    const d = _v1.length();
-    if (d < 1.2) {
-      b.score += explode(_v2.copy(b.pos), 3.5, 1, false, false) * 2500;
-      b.idle = 3 + random() * 4;
-      pickBotTarget(b);
-      continue;
+    let moving = false;
+    if (b.idle > 0) {
+      b.idle -= dt;
+    } else {
+      _v1.copy(b.target).sub(b.pos);
+      _v1.y = 0;
+      const d = _v1.length();
+      if (d < 1.4) {
+        b.score += explode(_v2.set(b.pos.x, 1.6, b.pos.z), 3.5, 1, false, false) * 2500;
+        b.idle = 3 + random() * 4;
+        pickBotTarget(b);
+      } else {
+        moving = true;
+        _v1.normalize();
+        b.pos.addScaledVector(_v1, 6.5 * dt);
+        b.mesh.rotation.y = Math.atan2(_v1.x, _v1.z);
+      }
     }
-    b.pos.addScaledVector(_v1.normalize(), 15 * dt);
+    // Keep crews out of walls: push out along the shallowest horizontal axis.
+    for (const t of buildings) {
+      if (Math.abs(t.cx - b.pos.x) > t.w / 2 + 1 || Math.abs(t.cz - b.pos.z) > t.d / 2 + 1) continue;
+      const hx = t.w / 2 + 0.45, hz = t.d / 2 + 0.45;
+      const dx = hx - Math.abs(b.pos.x - t.cx);
+      const dz = hz - Math.abs(b.pos.z - t.cz);
+      if (dx <= 0 || dz <= 0) continue;
+      if (dx < dz) b.pos.x += (b.pos.x >= t.cx ? 1 : -1) * dx;
+      else b.pos.z += (b.pos.z >= t.cz ? 1 : -1) * dz;
+    }
     b.mesh.position.copy(b.pos);
+    // Walk cycle: limbs swing opposite, body bobs; idle relaxes back to stance.
+    const c = b.crew;
+    if (moving) {
+      c.phase += dt * 9;
+      const s = Math.sin(c.phase);
+      c.legL.rotation.x = s * 0.7;
+      c.legR.rotation.x = -s * 0.7;
+      c.armL.rotation.x = -s * 0.6;
+      c.armR.rotation.x = s * 0.6;
+      c.group.position.y = Math.abs(Math.sin(c.phase)) * 0.06;
+    } else {
+      for (const p of [c.legL, c.legR, c.armL, c.armR]) p.rotation.x *= Math.max(0, 1 - 8 * dt);
+      c.group.position.y *= Math.max(0, 1 - 8 * dt);
+    }
   }
 }
 
@@ -1078,6 +1140,8 @@ function fireRocket() {
   pitch += 0.012;
   vmKick = 1; muzzleT = 0.07;
   emitFire(r.pos, 5, 0.5, 5);
+  camera.getWorldDirection(_v2);
+  emitSmoke(_v3.copy(r.pos).addScaledVector(_v2, -0.6), 2, 0.3, 0.8);  // puff of muzzle smoke
   sound(880, 0.12, 'square', 220, 0.12);
   noise(0.12, 0.14, 3200);
 }
@@ -1696,7 +1760,7 @@ function reset() {
   partAdd.list.length = 0; partSmoke.list.length = 0;
   for (const g of rings) { g.t = 0; g.mesh.visible = false; }
   bobT = stepT = camDip = camRoll = vmKick = muzzleT = 0;
-  ropeLen = 0; flashFlicker = 0;
+  ropeLen = 0; flashFlicker = 0; hitStop = 0;
   camera.fov = 75; camera.updateProjectionMatrix();
   for (const b of bots) { b.score = 0; b.idle = 2 + random() * 3; b.pos.copy(b.home); b.mesh.position.copy(b.home); }
 }
@@ -1839,6 +1903,9 @@ let _accumulator = 0;
 
 function frame() {
   const dt = Math.min(_clock.getDelta(), 0.1);
+  // Brief slow-motion on big hits: sells the impact without touching game rules.
+  let sdt = dt;
+  if (hitStop > 0) { hitStop -= dt; sdt = dt * 0.3; }
 
   if (wasPressed('mute')) { _muted = !_muted; saved.set('muted', _muted); if (_amb) _amb.gain.gain.value = _muted ? 0 : 0.045; }
   if (state === 'help') {
@@ -1854,7 +1921,7 @@ function frame() {
     show('paused');
     if (document.pointerLockElement) document.exitPointerLock();
   } else {
-    _accumulator += dt;
+    _accumulator += sdt;
     for (let steps = 0; _accumulator >= STEP && steps < 12 && state === 'playing'; steps++) {
       _inStep = true;
       update(STEP);
