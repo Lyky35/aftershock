@@ -9,7 +9,9 @@ vendored three.js, no build step, no network needed.
 
 Steal the 1,281 kg safe off the penthouse tower roof, wreck the money train on its
 loop through the streets, or just take the whole city apart floor by floor. Hold
-**X** and what you broke grows back.
+**X** and what you broke grows back. Rounds run five minutes — day over the blocks,
+night falls for the finale — while two rival crews blast the city down alongside you.
+Most damage wins the round.
 
 ## Play
 
@@ -50,7 +52,16 @@ python3 -m http.server 8000
   comes back whole.
 - **Demolition** is the sandbox half: rockets punch holes through floors, unsupported
   floors collapse and shatter, demolition charges (`K`) hit twice as hard. Every
-  destroyed floor pays **$2,500**. Hold `X` near rubble to rebuild the block.
+  destroyed floor pays **$2,500** and leaves a rubble pile you can walk on — tall
+  piles block a street until another blast clears them. Hold `X` near rubble to
+  rebuild the block.
+- **Rounds & rivals:** five minutes a round. Daylight fades to night over the last
+  stretch (lit windows and bloom take over), two rival crews fly around blasting
+  blocks for their own damage score, and when the clock hits zero the city rebuilds
+  and the next round starts. Most damage in the round wins it.
+- **Districts:** the tower downtown, the extraction plaza, a street market with
+  stalls and crates, and a working harbor — pier, crane, container stacks and a
+  ship off the coast.
 - Watch your health: your own blasts, the train, and long falls all hurt.
 
 ## Tech notes
@@ -62,7 +73,8 @@ python3 -m http.server 8000
 - Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
   pointer-lock mouse look with arrow-key fallback.
 - Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,
-  lose, pause and rebuild all verified with no console errors.
+  lose, pause, rebuild, rounds, day-to-night, rival crews and both new districts all
+  verified with no console errors.
 
 ## Credits
 

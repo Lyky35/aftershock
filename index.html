@@ -20,6 +20,9 @@
   #crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 22px; color: color-mix(in srgb, var(--foreground) 85%, transparent); text-shadow: 0 0 4px #000; }
   #prompt { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); font-size: 19px; color: var(--accent); text-shadow: 0 1px 4px #000; white-space: nowrap; }
   #hint { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); font-size: 13px; color: color-mix(in srgb, var(--foreground) 60%, transparent); text-shadow: 0 1px 3px #000; white-space: nowrap; }
+  #banner { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); display: none; font-size: 21px; letter-spacing: 1px; color: var(--accent); text-shadow: 0 2px 6px #000; white-space: nowrap; }
+  #timer { font-size: 15px; color: color-mix(in srgb, var(--foreground) 75%, transparent); text-shadow: 0 1px 3px #000; }
+  #timer.low { color: var(--red); }
   #hurt-flash { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 55%, color-mix(in srgb, var(--red) 55%, transparent) 100%); }
   .screen { position: fixed; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
   .screen.show { display: grid; }
@@ -40,7 +43,8 @@
     <div id="obj-safe">&#9670; SAFE <span id="safe-info">&mdash;</span></div>
     <div id="obj-train">&#9670; TRAIN <span id="train-info">&mdash;</span></div>
   </div>
-  <div id="money"><span id="score">$0</span><div id="health"><div id="health-fill"></div></div></div>
+  <div id="money"><span id="score">$0</span><div id="health"><div id="health-fill"></div></div><div id="timer">5:00</div></div>
+  <div id="banner"></div>
   <div id="crosshair">+</div>
   <div id="prompt"></div>
   <div id="hint"></div>
@@ -144,7 +148,8 @@ scene.fog = new THREE.Fog(PALETTE.background, 55, 175);
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 400);
 
 // Lit this way, a MeshStandardMaterial shows close to its palette colour.
-scene.add(new THREE.HemisphereLight('#8fa3cc', PALETTE.background, 0.75));
+const hemi = new THREE.HemisphereLight('#8fa3cc', PALETTE.background, 0.75);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight('#ffd9a0', 1.6);
 sun.position.set(40, 70, 25);
 sun.castShadow = true;
@@ -258,7 +263,7 @@ const unitBox = new THREE.BoxGeometry(1, 1, 1);
 const roofMat = new THREE.MeshStandardMaterial({ color: '#1b2133', roughness: 1 });
 const concreteTint = () => new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.background), 0.15 + random() * 0.55);
 
-let buildings = [], grappleTargets = [];
+let buildings = [], grappleTargets = [], windowMats = [];
 const player = { pos: new THREE.Vector3(0, 0, 58), vel: new THREE.Vector3(), health: 100, grounded: true, carrying: false };
 let health = 100, dmgScore = 0, trainScore = 0, safeScore = 0;
 let fireCd = 0, rebuildT = 0, hurtCd = 0, trainCd = 0, hornT = 6, hintT = 14, hurtFlash = 0;
@@ -301,6 +306,7 @@ function makeBuilding(cx, cz, w, d, floors) {
     map: t1, emissiveMap: t2, emissive: '#ffffff', emissiveIntensity: 1.2,
     color: concreteTint(), roughness: 0.92, metalness: 0.04,
   });
+  windowMats.push(sideMat);
   const mats = [sideMat, sideMat, roofMat, roofMat, sideMat, sideMat];
   const segments = [];
   for (let f = 0; f < floors; f++) {
@@ -320,6 +326,8 @@ function genCity() {
   for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
     if (i === 2) continue;                        // the central avenue: spawn to tower
     if (i === 0 && j === 0) continue;             // the extraction plaza
+    if (i === 4 && j === 0) continue;             // the street market
+    if (i === 4 && j === 4) continue;             // the harbor yard
     const x0 = blockStart(i), z0 = blockStart(j);
     if (random() < 0.55) {
       const w = 8 + random() * 5, d = 8 + random() * 5;
@@ -332,6 +340,72 @@ function genCity() {
     }
   }
   makeBuilding(0, 0, 12, 12, 15);                  // the tower: 45 m, safe on top
+  buildMarket(48, -48);
+  buildHarbor(48, 48);
+  buildWater();
+}
+
+// --- districts: the market and the harbor ---------------------------------------
+// Not every block is towers: a street market on one side, a working pier with
+// containers, a crane and a ship lying off the coast on the other. Props are
+// solid — you walk on crates and the pier deck, and stalls block your path.
+const props = [];
+const propMats = {};
+function propMat(color) {
+  return propMats[color] ??= new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+}
+function addProp(x, y, z, w, h, d, color, solid = true) {
+  const mesh = new THREE.Mesh(unitBox, propMat(color));
+  mesh.scale.set(w, h, d);
+  mesh.position.set(x, y + h / 2, z);
+  mesh.castShadow = mesh.receiveShadow = true;
+  scene.add(mesh);
+  if (solid) props.push({ x, z, hw: w / 2, hd: d / 2, top: y + h, alive: true });
+  return mesh;
+}
+
+function buildMarket(cx, cz) {
+  const awnings = [PALETTE.red, PALETTE.yellow, PALETTE.green, PALETTE.blue, PALETTE.magenta, PALETTE.orange];
+  let n = 0;
+  for (const rz of [-4.5, 3.5]) for (const rx of [-6.5, -2.2, 2.2, 6.5]) {
+    const x = cx + rx, z = cz + rz;
+    addProp(x, 0, z, 2.2, 1.1, 2.2, '#3a4157');                          // stall counter
+    addProp(x, 2.1, z, 2.9, 0.14, 2.9, awnings[n++ % awnings.length]);   // awning
+    for (const [px, pz] of [[-1.2, -1.2], [1.2, -1.2], [-1.2, 1.2], [1.2, 1.2]])
+      addProp(x + px, 0, z + pz, 0.1, 2.1, 0.1, '#20263a', false);       // posts
+  }
+  addProp(cx - 2, 0, cz + 7, 1.3, 1.3, 1.3, '#6b5a3e');                  // crates
+  addProp(cx + 1.5, 0, cz + 6.8, 1.1, 1.1, 1.1, '#5d4e37');
+  addProp(cx + 0.2, 1.3, cz + 6.9, 1, 1, 1, '#6b5a3e');
+  addProp(cx + 4.5, 0, cz - 6.8, 8, 3.6, 4.2, '#2c3348');                // warehouse
+}
+
+function buildHarbor(cx, cz) {
+  addProp(63, 0, cz, 18, 0.5, 8, '#4a3b2f');                             // pier deck, step-on
+  for (const px of [56, 62, 68]) for (const pz of [-3.4, 3.4])
+    addProp(px, -1.2, cz + pz, 0.5, 1.4, 0.5, '#332a22', false);         // pilings
+  addProp(57, 0.5, cz - 2.6, 1.4, 7.5, 1.4, PALETTE.yellow);             // crane tower
+  addProp(61.5, 8, cz - 2.6, 10, 0.7, 0.7, PALETTE.yellow, false);       // crane arm
+  addProp(66, 4.5, cz - 2.6, 0.12, 3.6, 0.12, '#20263a', false);         // cable
+  addProp(66, 3.6, cz - 2.6, 0.8, 0.9, 0.8, '#20263a', false);           // hook
+  const boxCols = [PALETTE.red, PALETTE.green, PALETTE.blue, PALETTE.orange, PALETTE.magenta];
+  let n = 0;
+  for (const [bx, bz, stack] of [[46, 44, 2], [52.5, 44.5, 1], [46.5, 51, 1], [53, 51.5, 2]])
+    for (let s = 0; s < stack; s++) addProp(bx, s * 2.6, bz, 6, 2.6, 2.4, boxCols[n++ % boxCols.length]);
+  addProp(95, 0.2, cz, 26, 3.2, 7.5, '#20263a', false);                  // the ship offshore
+  addProp(88, 3.4, cz, 6.5, 4, 6.5, '#39415a', false);
+  addProp(92.5, 7.4, cz, 1.6, 2.6, 1.6, PALETTE.red, false);
+}
+
+function buildWater() {
+  const water = new THREE.Mesh(
+    new THREE.PlaneGeometry(140, 400),
+    new THREE.MeshStandardMaterial({ color: '#12283f', roughness: 0.25, metalness: 0.55 }),
+  );
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(134, 0.04, 0);
+  water.receiveShadow = true;
+  scene.add(water);
 }
 
 // --- debris -------------------------------------------------------------------
@@ -379,6 +453,58 @@ function updateDebris(dt) {
   }
 }
 
+// --- rubble piles ------------------------------------------------------------------
+// Destroyed floors leave rubble at the street: low settled piles you can walk on,
+// tall debris piles that block a path until a blast clears it.
+const piles = [];
+const pileMatLow = new THREE.MeshStandardMaterial({ color: '#3a4157', roughness: 1 });
+const pileMatHigh = new THREE.MeshStandardMaterial({ color: '#2c3348', roughness: 1 });
+
+function spawnPile(b, tall) {
+  let p = piles.find(x => x.b === b);
+  if (!p) {
+    p = { b, mesh: new THREE.Mesh(unitBox, tall ? pileMatHigh : pileMatLow), alive: true, x: b.cx, z: b.cz, hw: b.w * 0.42, hd: b.d * 0.42, top: 0, tall: false };
+    p.mesh.castShadow = p.mesh.receiveShadow = true;
+    scene.add(p.mesh);
+    piles.push(p);
+  }
+  p.tall = p.tall || tall;
+  p.mesh.material = p.tall ? pileMatHigh : pileMatLow;
+  p.top = Math.min(p.tall ? 2.4 : 0.8, p.top + (p.tall ? 0.7 : 0.2));
+  p.mesh.scale.set(p.hw * 2, p.top, p.hd * 2);
+  p.mesh.position.set(p.x, p.top / 2, p.z);
+  p.mesh.visible = true;
+  p.alive = true;
+}
+function clearPile(p) { p.alive = false; p.mesh.visible = false; }
+function clearAllPiles() { for (const p of piles) clearPile(p); }
+
+// One solid-box collision routine for rubble piles and static props alike:
+// stand on it if you're above it, step up if it's low, otherwise get pushed out.
+function collideSolid(p) {
+  if (p.alive === false) return;
+  if (Math.abs(player.pos.x - p.x) > p.hw + 0.35 || Math.abs(player.pos.z - p.z) > p.hd + 0.35) return;
+  if (player.pos.y >= p.top - 0.05) {
+    if (player.vel.y <= 0 && player.pos.y - p.top < 0.3) {
+      player.pos.y = p.top;
+      player.vel.y = 0;
+      player.grounded = true;
+    }
+    return;
+  }
+  if (player.grounded && p.top - player.pos.y <= 0.55) {
+    player.pos.y = p.top;
+    player.vel.y = Math.max(player.vel.y, 0);
+    player.grounded = true;
+    return;
+  }
+  const hx = p.hw + 0.35, hz = p.hd + 0.35;
+  const dx = hx - Math.abs(player.pos.x - p.x);
+  const dz = hz - Math.abs(player.pos.z - p.z);
+  if (dx < dz) { player.pos.x += (player.pos.x >= p.x ? 1 : -1) * dx; player.vel.x = 0; }
+  else { player.pos.z += (player.pos.z >= p.z ? 1 : -1) * dz; player.vel.z = 0; }
+}
+
 // --- explosion flashes ---------------------------------------------------------
 const flashPool = [];
 function buildFlashes() {
@@ -418,14 +544,15 @@ function sphereBoxDistSq(point, b, s) {
   return dx * dx + dy * dy + dz * dz;
 }
 
-function destroySegment(b, s, mul) {
+function destroySegment(b, s, mul, credit = true) {
   s.alive = false;
   s.state = 'destroyed';
   s.mesh.visible = false;
   rubble.push({ b, s });
+  spawnPile(b, s.y < b.floors * b.h * 0.35);
   _v1.set(b.cx, s.y, b.cz);
   debrisBurst(_v1, 6, Math.max(b.w, b.d) * 0.7);
-  dmgScore += 2500 * mul;
+  if (credit) dmgScore += 2500 * mul;
   let order = 0;
   for (const up of b.segments) {
     if (up.alive && up.state === 'intact' && up.y > s.y + 0.1) {
@@ -434,7 +561,7 @@ function destroySegment(b, s, mul) {
   }
 }
 
-function explode(point, radius, mul = 1) {
+function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   flashAt(point, radius);
   flashLight.position.copy(point);
   flashLight.intensity = 240 + radius * 20;
@@ -446,12 +573,18 @@ function explode(point, radius, mul = 1) {
     if (Math.abs(b.cx - point.x) > radius + b.w || Math.abs(b.cz - point.z) > radius + b.d) continue;
     for (const s of b.segments) {
       if (!s.alive || s.state !== 'intact') continue;
-      if (sphereBoxDistSq(point, b, s) < radius * radius) { destroySegment(b, s, mul); destroyed++; }
+      if (sphereBoxDistSq(point, b, s) < radius * radius) { destroySegment(b, s, mul, credit); destroyed++; }
     }
   }
-  const d = point.distanceTo(_v3.copy(player.pos).setY(player.pos.y + EYE));
-  if (d < radius + 3) hurt(55 * (1 - d / (radius + 3)), point);
+  for (const p of piles) {
+    if (p.alive && Math.abs(point.x - p.x) < radius + p.hw && Math.abs(point.z - p.z) < radius + p.hd) clearPile(p);
+  }
+  if (hurtPlayer) {
+    const d = point.distanceTo(_v3.copy(player.pos).setY(player.pos.y + EYE));
+    if (d < radius + 3) hurt(55 * (1 - d / (radius + 3)), point);
+  }
   if (destroyed) sound(140, 0.25, 'square', 50, 0.12);
+  return destroyed;
 }
 
 function updateCollapse(dt) {
@@ -483,6 +616,7 @@ function updateCollapse(dt) {
         s.state = 'destroyed';
         s.mesh.visible = false;
         rubble.push({ b, s });
+        spawnPile(b, true);
         _v1.set(b.cx, s.targetY + 0.6, b.cz);
         debrisBurst(_v1, 4, Math.max(b.w, b.d) * 0.8);
         if (thudCd <= 0) { thudCd = 0.09; noise(0.18, 0.22, 300); }
@@ -524,9 +658,115 @@ function updateRebuild(dt) {
         s.alive = true;
         s.mesh.scale.y = b.h;
         s.mesh.position.y = s.y;
+        if (b.segments.every(o => o.alive && o.state === 'intact')) {
+          const p = piles.find(x => x.b === b && x.alive);
+          if (p) clearPile(p);
+        }
       }
     }
   }
+}
+
+// --- rounds, day-to-night and rival crews -------------------------------------------
+// Rounds run five minutes: day over the city, then night falls for the last 45
+// seconds. Most damage wins the round; the city rebuilds and the next one starts.
+const ROUND_LEN = 300, NIGHT_AT = 45, NIGHT_FADE = 10;
+const START_ROUND = Math.max(20, Number(launchParam('roundt') ?? ROUND_LEN));
+const DAY_BG = new THREE.Color('#33415f'), NIGHT_BG = new THREE.Color('#0b0e18');
+const DAY_SUN = new THREE.Color('#ffe0b0'), NIGHT_SUN = new THREE.Color('#9fb8ff');
+let roundT = START_ROUND, roundNum = 1, nightK = 0, bannerT = 0, roundBase = 0;
+let starMat = null;
+
+const bots = [];
+function buildBots() {
+  for (let i = 0; i < 2; i++) {
+    const color = i ? PALETTE.magenta : PALETTE.cyan;
+    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.6 }));
+    mesh.position.set(i ? 24 : -24, 10, i ? 24 : -24);
+    scene.add(mesh);
+    bots.push({ name: i ? 'RIVAL-B' : 'RIVAL-A', score: 0, mesh, pos: mesh.position.clone(), home: mesh.position.clone(), target: new THREE.Vector3(0, 1.4, 0), idle: 2 + i * 2 });
+  }
+}
+
+function pickBotTarget(b) {
+  const t = buildings[Math.floor(random() * buildings.length)];
+  b.target.set(t.cx + (random() - 0.5) * t.w, 1.4, t.cz + (random() - 0.5) * t.d);
+}
+
+function updateBots(dt) {
+  for (const b of bots) {
+    b.mesh.rotation.y += dt * 3;
+    b.mesh.rotation.x += dt * 2;
+    if (b.idle > 0) { b.idle -= dt; continue; }
+    _v1.copy(b.target).sub(b.pos);
+    const d = _v1.length();
+    if (d < 1.2) {
+      b.score += explode(_v2.copy(b.pos), 3.5, 1, false, false) * 2500;
+      b.idle = 3 + random() * 4;
+      pickBotTarget(b);
+      continue;
+    }
+    b.pos.addScaledVector(_v1.normalize(), 15 * dt);
+    b.mesh.position.copy(b.pos);
+  }
+}
+
+function applyDayNight(k) {
+  nightK = k;
+  scene.background.lerpColors(DAY_BG, NIGHT_BG, k);
+  scene.fog.color.copy(scene.background);
+  sun.color.lerpColors(DAY_SUN, NIGHT_SUN, k);
+  sun.intensity = 2.3 - 1.8 * k;
+  hemi.intensity = 1.05 - 0.73 * k;
+  const win = 0.35 + 0.75 * k;
+  for (const m of windowMats) m.emissiveIntensity = win;
+  if (starMat) starMat.opacity = 0.9 * k;
+}
+
+function rebuildCity() {
+  for (const b of buildings) {
+    for (const s of b.segments) {
+      s.alive = true; s.state = 'intact'; s.fallVy = 0; s.t = 0;
+      s.y = s.homeY;
+      s.mesh.visible = true;
+      s.mesh.scale.set(b.w, b.h, b.d);
+      s.mesh.position.y = s.y;
+    }
+  }
+  fallingQ.length = 0;
+  rubble.length = 0;
+  clearAllPiles();
+  for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
+  for (const c of charges) { c.active = false; c.mesh.visible = false; c.mat.emissiveIntensity = 0.3; }
+  train.x = -78; train.leaving = false; train.respawnT = 0;
+  for (const car of train.cars) { car.alive = true; car.mesh.visible = true; }
+  train.group.position.set(train.x, 0, train.z);
+  train.group.visible = true;
+  safeMesh.visible = true;
+  safeBeacon.visible = true;
+  carryView.visible = false;
+  player.carrying = false;
+}
+
+function endOfRound() {
+  const entries = [{ name: 'YOU', score: dmgScore + trainScore - roundBase }];
+  for (const b of bots) entries.push({ name: b.name, score: b.score });
+  entries.sort((a, b) => b.score - a.score);
+  const top = entries[0];
+  showBanner(`ROUND ${roundNum} OVER — ${top.name === 'YOU' ? 'YOU WIN' : top.name + ' WINS'} THE DAMAGE · $${fmt(top.score)} · CITY REBUILDING`, 5);
+  sound(392, 0.2, 'triangle', 392, 0.12);
+  sound(523, 0.3, 'triangle', 523, 0.1);
+  rebuildCity();
+  roundNum++;
+  roundT = ROUND_LEN;
+  roundBase = dmgScore + trainScore;
+  for (const b of bots) { b.score = 0; b.idle = 2 + random() * 3; b.pos.copy(b.home); b.mesh.position.copy(b.home); }
+}
+
+function showBanner(text, secs) {
+  bannerT = secs;
+  $('banner').textContent = text;
+  $('banner').style.display = 'block';
 }
 
 // --- rockets -------------------------------------------------------------------
@@ -933,6 +1173,10 @@ function updatePlayer(dt) {
     }
   }
 
+  // Rubble mounds and district props: low tops you step onto, tall ones you walk around.
+  for (const p of piles) collideSolid(p);
+  for (const p of props) collideSolid(p);
+
   if (player.pos.y < 0) {
     player.pos.y = 0;
     if (player.vel.y < -16) hurt((-player.vel.y - 16) * 3.5, null);
@@ -1048,7 +1292,8 @@ function build() {
     starPos[i * 3 + 2] = (random() - 0.5) * 380;
   }
   starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: '#cdd6ff', size: 2.2, sizeAttenuation: true, transparent: true, opacity: 0.9, fog: false })));
+  starMat = new THREE.PointsMaterial({ color: '#cdd6ff', size: 2.2, sizeAttenuation: true, transparent: true, opacity: 0.9, fog: false });
+  scene.add(new THREE.Points(starGeo, starMat));
 
   genCity();
   buildDebris();
@@ -1058,6 +1303,7 @@ function build() {
   buildTrain();
   buildHeistProps();
   buildGrappleLine();
+  buildBots();
   scene.add(camera);
 }
 
@@ -1073,6 +1319,7 @@ function reset() {
   }
   fallingQ.length = 0;
   rubble.length = 0;
+  clearAllPiles();
   for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
   for (const f of flashPool) { f.active = false; f.mesh.visible = false; }
   for (const r of rockets) killRocket(r);
@@ -1098,6 +1345,10 @@ function reset() {
   lineMesh.visible = false;
   sun.position.set(40, 70, 25);
   sun.target.position.set(0, 0, 0);
+  roundT = START_ROUND; roundNum = 1; roundBase = 0; bannerT = 0;
+  $('banner').style.display = 'none';
+  applyDayNight(0);
+  for (const b of bots) { b.score = 0; b.idle = 2 + random() * 3; b.pos.copy(b.home); b.mesh.position.copy(b.home); }
 }
 
 function update(dt) {
@@ -1107,6 +1358,19 @@ function update(dt) {
   updateCollapse(dt);
   updateRebuild(dt);
   updateTrain(dt);
+  updateBots(dt);
+
+  // The round clock: day over the city, night falls for the last stretch.
+  roundT -= dt;
+  const elapsed = ROUND_LEN - roundT;
+  applyDayNight(Math.min(1, Math.max(0, (elapsed - (ROUND_LEN - NIGHT_AT)) / NIGHT_FADE)));
+  const tm = $('timer');
+  const s = Math.max(0, Math.ceil(roundT));
+  tm.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  tm.classList.toggle('low', roundT <= 15);
+  if (bannerT > 0) { bannerT -= dt; if (bannerT <= 0) $('banner').style.display = 'none'; }
+  if (roundT <= 0) endOfRound();
+
   sun.position.set(player.pos.x + 40, 70, player.pos.z + 25);
   sun.target.position.set(player.pos.x, 0, player.pos.z);
   updateHUD(dt);
