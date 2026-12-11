@@ -140,6 +140,9 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// The sun creeps and the city is mostly static: refresh the shadow map at 2 Hz
+// instead of every frame — the voxel city is heavy enough already.
+renderer.shadowMap.autoUpdate = false;
 document.body.prepend(renderer.domElement);
 const canvas = renderer.domElement;
 
@@ -150,7 +153,7 @@ scene.fog = new THREE.Fog(PALETTE.background, 55, 175);
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 400);
 
 // Lit this way, a MeshStandardMaterial shows close to its palette colour.
-const hemi = new THREE.HemisphereLight('#8fa3cc', PALETTE.background, 0.75);
+const hemi = new THREE.HemisphereLight('#8fa3cc', '#4a5468', 0.75);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight('#ffd9a0', 1.6);
 sun.position.set(40, 70, 25);
@@ -291,7 +294,7 @@ const EYE = 1.62;
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
 
-const concreteTint = () => new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.background), 0.05 + random() * 0.3);
+const concreteTint = () => new THREE.Color('#8a92a4').lerp(new THREE.Color(PALETTE.background), 0.04 + random() * 0.22);
 
 let grappleTargets = [];
 const player = { pos: new THREE.Vector3(0, 0, 58), vel: new THREE.Vector3(), health: 100, grounded: true, carrying: false };
@@ -301,30 +304,35 @@ let bobT = 0, stepT = 0, camDip = 0, camRoll = 0, vmKick = 0, muzzleT = 0, straf
 const waterT = { value: 0 };
 
 // --- buildings: real voxel structures -----------------------------------------
-// Each building is a hollow shell of 1 m voxels: a concrete slab band every
-// floor, a window row between the bands, corner columns, a roof slab and a
-// parapet ring. Destruction is voxel-level; columns with a gap underneath
-// collapse as tumbling chunks that crumple into rubble you can stand on.
+// Each building is a hollow shell of 0.5 m voxels: a concrete slab band every
+// floor, a 1.5 m window row between bands, corner columns, a roof slab and a
+// parapet ring — and a real interior: a floor plate every storey and a
+// service core, so a blown hole reveals floors you can walk on. Columns that
+// lose support crumble into rubble; rocket hits throw chunks ballistic.
+const VOX = 0.5;
 const ST_EMPTY = 0, ST_INTACT = 1, ST_FALL = 2, ST_SETTLE = 3;
-let buildings = [], voxMesh = null;
+// voxel types: 1 wall, 2 glass, 3 slab band, 4 roof, 5 parapet, 6 corner,
+// 7 interior floor plate, 8 service core
+let buildings = [];
 const winUniform = { value: 1.1 };
 const _vm = new THREE.Matrix4(), _vq = new THREE.Quaternion(), _ve = new THREE.Euler(),
   _vp = new THREE.Vector3(), _vs = new THREE.Vector3(), _vc = new THREE.Color();
 const voxHideMat = new THREE.MeshBasicMaterial({ visible: false });
 
 function makeBuilding(cx, cz, w, d, floors) {
-  const nx = Math.max(3, Math.round(w)), nz = Math.max(3, Math.round(d));
-  const ny = floors * 3 + 1;
+  const nx = Math.max(6, Math.round(w / VOX)), nz = Math.max(6, Math.round(d / VOX));
+  const ny = floors * 6 + 2;
   const n = nx * nz * ny;
   const b = {
-    cx, cz, w: nx, d: nz, floors, nx, nz, ny, id0: 0,
+    cx, cz, w: nx * VOX, d: nz * VOX, floors, nx, nz, ny,
     state: new Uint8Array(n).fill(ST_INTACT),
     y: new Float32Array(n), home: new Float32Array(n),
-    vy: new Float32Array(n), restY: new Float32Array(n),
+    vy: new Float32Array(n), vx: new Float32Array(n), vz: new Float32Array(n),
+    restY: new Float32Array(n), delay: new Float32Array(n),
     rx: new Float32Array(n), rz: new Float32Array(n),
     jx: new Float32Array(n), jz: new Float32Array(n),
     ax: new Float32Array(n), az: new Float32Array(n),
-    hitP: new Uint8Array(n),
+    hitP: new Uint8Array(n), bnc: new Uint8Array(n),
     type: new Uint8Array(n),
     col: new Float32Array(n * 3), lit: new Float32Array(n),
     fall: [],
@@ -333,25 +341,35 @@ function makeBuilding(cx, cz, w, d, floors) {
   const slab = new THREE.Color('#9096a2'), colm = new THREE.Color('#7b8290');
   const glass = new THREE.Color('#1c2c40'), litW = new THREE.Color('#d9ae66');
   const roofC = new THREE.Color('#232a3d');
+  const plateC = new THREE.Color('#767d8c'), coreC = new THREE.Color('#666d7c');
+  const coreX0 = Math.floor(nx / 2) - 2, coreX1 = coreX0 + 3;   // 2 m service core
+  const coreZ0 = Math.floor(nz / 2) - 2, coreZ1 = coreZ0 + 3;
   for (let ly = 0; ly < ny; ly++) {
-    const y = ly + 0.5;
-    const band = ly % 3;                       // 0 slab edge, 1 window row, 2 spandrel
+    const y = (ly + 0.5) * VOX;
+    const band = ly % 6;                        // 0 slab, 1-3 window row, 4-5 spandrel
     const isRoof = ly === ny - 2, isPar = ly === ny - 1;
     for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
       const i = (ly * nz + iz) * nx + ix;
       const per = ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1;
       const corner = per && (ix === 0 || ix === nx - 1) && (iz === 0 || iz === nz - 1);
+      const core = ix >= coreX0 && ix <= coreX1 && iz >= coreZ0 && iz <= coreZ1;
       let type = 0, c = base;
       if (isPar) { if (per) { type = 5; c = slab; } }
       else if (isRoof) { type = 4; c = roofC; }
       else if (per) {
         if (corner) { type = 6; c = colm; }
         else if (band === 0) { type = 3; c = slab; }
-        else if (band === 1 && random() < 0.55) {
-          type = 2;
-          if (random() < 0.45) { c = litW; b.lit[i] = 1; } else c = glass;
+        else if (band >= 1 && band <= 3) {
+          // 1 m glass with a 0.5 m pier between, lit units hashed per window
+          const u = (iz === 0 || iz === nz - 1) ? ix : iz;
+          if (u % 3 !== 2) {
+            type = 2;
+            if (((u >> 1) * 73 + iz * 31 + ix * 17 + ly * 7) % 10 < 4) { c = litW; b.lit[i] = 1; }
+            else c = glass;
+          } else { type = 1; c = base; }
         } else { type = 1; c = base; }
-      } else if (band === 0) { type = 3; c = slab; }
+      } else if (core) { type = 8; c = coreC; b.lit[i] = 0.14; }
+      else if (band === 0) { type = 7; c = plateC; b.lit[i] = 0.14; }  // faint interior light
       if (type) {
         const j = 0.9 + random() * 0.2;
         b.col[i * 3] = c.r * j; b.col[i * 3 + 1] = c.g * j; b.col[i * 3 + 2] = c.b * j;
@@ -360,82 +378,97 @@ function makeBuilding(cx, cz, w, d, floors) {
       b.home[i] = b.y[i] = y;
     }
   }
+  b.base = b.state.slice();          // original layout, for round resets
   // Invisible proxy box: cheap raycast target for the grapple and charges.
   const proxy = new THREE.Mesh(unitBox, voxHideMat);
-  proxy.scale.set(nx, ny, nz);
-  proxy.position.set(cx, ny / 2, cz);
+  proxy.scale.set(nx * VOX, ny * VOX, nz * VOX);
+  proxy.position.set(cx, ny * VOX / 2, cz);
   scene.add(proxy);
   b.proxy = proxy;
   grappleTargets.push(proxy);
   buildings.push(b);
 }
 
-// Write one voxel's instance matrix from its current state.
+// Write one voxel's instance matrix from its current state. Air cells have no
+// instance slot, so the mesh only ever carries real voxels.
 function voxWrite(b, i) {
+  const slot = b.slot ? b.slot[i] : -1;
+  if (slot < 0) return;
   const st = b.state[i];
   const ix = i % b.nx, iz = ((i / b.nx) | 0) % b.nz;
   let rel = 0;
-  if (b.type[i] === 1 || b.type[i] === 6) rel = 0.07;              // wall / corner proud
-  else if (b.type[i] === 2) rel = -0.06;                           // glass recessed in the facade
+  if (b.type[i] === 1 || b.type[i] === 6) rel = 0.06;              // wall / corner proud
+  else if (b.type[i] === 2) rel = -0.05;                           // glass recessed in the facade
   else if (b.type[i] === 3) rel = -0.03;                           // slab band recessed
   const ox = ix === 0 ? -rel : ix === b.nx - 1 ? rel : 0;
   const oz = iz === 0 ? -rel : iz === b.nz - 1 ? rel : 0;
-  _vp.set(b.cx - b.nx / 2 + ix + 0.5 + ox, b.y[i], b.cz - b.nz / 2 + iz + 0.5 + oz);
+  _vp.set(b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX + ox, b.y[i],
+    b.cz - b.nz * VOX / 2 + (iz + 0.5) * VOX + oz);
   if (st === ST_FALL || st === ST_SETTLE) {
     _vp.x += b.jx[i]; _vp.z += b.jz[i];
     _ve.set(b.rx[i], 0, b.rz[i]); _vq.setFromEuler(_ve);
   } else _vq.identity();
-  const s = st === ST_EMPTY ? 0 : 1;
+  const s = st === ST_EMPTY ? 0 : VOX;
   _vs.set(s, s, s);
   _vm.compose(_vp, _vq, _vs);
-  voxMesh.setMatrixAt(b.id0 + i, _vm);
+  b.mesh.setMatrixAt(slot, _vm);
 }
 
+// Frustum-cull per building: generous sphere so flying chunks stay inside.
+function voxBounds(b) {
+  b.mesh.computeBoundingSphere();
+  if (b.mesh.boundingSphere) b.mesh.boundingSphere.radius = b.mesh.boundingSphere.radius * 1.6 + 6;
+}
+
+const voxMat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05 });
+// Lit windows feed their glow through a per-instance attribute so bloom
+// catches them at night without a material per building.
+voxMat.onBeforeCompile = sh => {
+  sh.uniforms.uWin = winUniform;
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float aLit;\nvarying float vLit;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform float uWin;\nvarying float vLit;')
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * (uWin * vec3(1.0, 0.72, 0.32) + vec3(0.09, 0.10, 0.12));');
+};
+
 function buildVoxMesh() {
-  let total = 0;
-  for (const b of buildings) total += b.nx * b.nz * b.ny;
-  const geo = unitBox.clone();
-  const aLit = new THREE.InstancedBufferAttribute(new Float32Array(total), 1);
-  aLit.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute('aLit', aLit);
-  const mat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05 });
-  // Lit windows feed their glow through a per-instance attribute so bloom
-  // catches them at night without a material per building.
-  mat.onBeforeCompile = sh => {
-    sh.uniforms.uWin = winUniform;
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aLit;\nvarying float vLit;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uWin;\nvarying float vLit;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * uWin * vec3(1.0, 0.72, 0.32);');
-  };
-  voxMesh = new THREE.InstancedMesh(geo, mat, total);
-  voxMesh.castShadow = voxMesh.receiveShadow = true;
-  voxMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  let id = 0;
   for (const b of buildings) {
-    b.id0 = id;
-    for (let i = 0; i < b.state.length; i++, id++) {
-      _vc.setRGB(b.col[i * 3], b.col[i * 3 + 1], b.col[i * 3 + 2]);
-      voxMesh.setColorAt(id, _vc);
-      aLit.array[id] = b.lit[i];
+    const geo = unitBox.clone();
+    geo.setAttribute('aLit', new THREE.InstancedBufferAttribute(b.lit, 1));
+    b.mesh = new THREE.InstancedMesh(geo, voxMat, b.state.length);
+    b.mesh.castShadow = b.mesh.receiveShadow = true;
+    b.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Compact instances: only cells that start solid get a slot.
+    b.slot = new Int32Array(b.state.length).fill(-1);
+    let k = 0;
+    for (let i = 0; i < b.state.length; i++) {
+      if (b.base[i] === ST_INTACT) {
+        b.slot[i] = k++;
+        _vc.setRGB(b.col[i * 3], b.col[i * 3 + 1], b.col[i * 3 + 2]);
+        b.mesh.setColorAt(b.slot[i], _vc);
+      }
       voxWrite(b, i);
     }
+    b.mesh.count = k;
+    b.mesh.instanceColor.needsUpdate = true;
+    voxBounds(b);
+    scene.add(b.mesh);
   }
-  voxMesh.instanceColor.needsUpdate = true;
-  scene.add(voxMesh);
 }
 
 function resetVoxels() {
   for (const b of buildings) {
-    b.state.fill(ST_INTACT);
+    b.state.set(b.base);
     b.y.set(b.home);
-    b.vy.fill(0); b.rx.fill(0); b.rz.fill(0); b.hitP.fill(0); b.jx.fill(0); b.jz.fill(0);
+    b.vy.fill(0); b.vx.fill(0); b.vz.fill(0); b.rx.fill(0); b.rz.fill(0);
+    b.hitP.fill(0); b.bnc.fill(0); b.delay.fill(0); b.jx.fill(0); b.jz.fill(0);
     b.fall.length = 0;
     for (let i = 0; i < b.state.length; i++) voxWrite(b, i);
+    b.mesh.instanceMatrix.needsUpdate = true;
+    voxBounds(b);
   }
-  voxMesh.instanceMatrix.needsUpdate = true;
 }
 
 function genCity() {
@@ -634,7 +667,7 @@ function collideSolid(p) {
 const flashPool = [];
 function buildFlashes() {
   for (let i = 0; i < 6; i++) {
-    const mat = new THREE.MeshBasicMaterial({ color: '#ffcf8a', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({ color: '#ff9a4a', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), mat);
     mesh.visible = false;
     scene.add(mesh);
@@ -643,7 +676,7 @@ function buildFlashes() {
 }
 function flashAt(pos, radius) {
   const f = flashPool.find(x => !x.active) ?? flashPool[0];
-  f.active = true; f.t = 0.24; f.radius = radius;
+  f.active = true; f.t = 0.13; f.radius = radius;
   f.mesh.visible = true;
   f.mesh.position.copy(pos);
 }
@@ -651,16 +684,16 @@ function updateFlashes(dt) {
   for (const f of flashPool) {
     if (!f.active) continue;
     f.t -= dt;
-    const k = Math.max(0, f.t / 0.24);
-    f.mesh.scale.setScalar(f.radius * (0.45 + (1 - k) * 1.05));
-    f.mat.opacity = 0.9 * k;
+    const k = Math.max(0, f.t / 0.13);
+    f.mesh.scale.setScalar(f.radius * (0.35 + (1 - k) * 0.85));
+    f.mat.opacity = 0.5 * k;
     if (f.t <= 0) { f.active = false; f.mesh.visible = false; }
   }
   if (flashFlicker > 0) {
     flashFlicker -= dt;
     flashLight.intensity *= 0.7 + 0.6 * Math.abs(Math.sin(performance.now() * 0.085));
   }
-  flashLight.intensity = Math.max(0, flashLight.intensity - 950 * dt);
+  flashLight.intensity = Math.max(0, flashLight.intensity - 2400 * dt);
 }
 
 // --- particles ----------------------------------------------------------------
@@ -733,7 +766,7 @@ function emit(cloud, x, y, z, o) {
   });
 }
 
-const FIRE_COLS = [[1, 0.72, 0.28], [1, 0.45, 0.14], [1, 0.9, 0.55], [0.85, 0.22, 0.1]];
+const FIRE_COLS = [[1, 0.62, 0.22], [0.95, 0.38, 0.12], [1, 0.8, 0.45], [0.72, 0.2, 0.08]];
 function emitFire(p, n, spread, speed) {
   for (let i = 0; i < n; i++) {
     const c = FIRE_COLS[(random() * FIRE_COLS.length) | 0];
@@ -741,8 +774,8 @@ function emitFire(p, n, spread, speed) {
     const s = speed * (0.35 + random() * 0.85);
     emit(partAdd, p.x + (random() - 0.5) * spread, p.y + (random() - 0.5) * spread * 0.6, p.z + (random() - 0.5) * spread, {
       vx: Math.cos(a) * s, vy: (0.4 + random() * 0.8) * s * 0.6, vz: Math.sin(a) * s,
-      life: 0.3 + random() * 0.5, size: 0.9 + random() * 1.6, grow: 2.0,
-      drag: 4.5, grav: 1.6, r: c[0], g: c[1], b: c[2], a: 1,
+      life: 0.22 + random() * 0.3, size: 0.7 + random() * 1.2, grow: 1.6,
+      drag: 4.5, grav: 1.6, r: c[0], g: c[1], b: c[2], a: 0.9,
     });
   }
 }
@@ -758,12 +791,15 @@ function emitSparks(p, n) {
     });
   }
 }
-function emitSmoke(p, n, spread, rise) {
+function emitSmoke(p, n, spread, rise, dark = false) {
   for (let i = 0; i < n; i++) {
     emit(partSmoke, p.x + (random() - 0.5) * spread, p.y + (random() - 0.5) * spread * 0.5, p.z + (random() - 0.5) * spread, {
       vx: (random() - 0.5) * 2.4, vy: rise * (0.4 + random() * 0.9), vz: (random() - 0.5) * 2.4,
-      life: 1.2 + random() * 1.4, size: 1.3 + random() * 1.6, grow: 3.0,
-      drag: 1.2, grav: -0.7, r: 0.34, g: 0.36, b: 0.42, a: 0.34,
+      life: dark ? 1.8 + random() * 1.8 : 1.2 + random() * 1.4,
+      size: (dark ? 1.7 : 1.3) + random() * 1.6, grow: dark ? 3.6 : 3.0,
+      drag: 1.2, grav: -0.7,
+      r: dark ? 0.14 : 0.34, g: dark ? 0.14 : 0.36, b: dark ? 0.16 : 0.42,
+      a: dark ? 0.5 : 0.34,
     });
   }
 }
@@ -833,7 +869,7 @@ function updateRings(dt) {
     g.t -= dt;
     const k = 1 - Math.max(0, g.t) / g.max;
     g.mesh.scale.setScalar(0.5 + k * g.r * 1.6);
-    g.mesh.material.opacity = 0.5 * (1 - k);
+    g.mesh.material.opacity = 0.28 * (1 - k);
     if (g.t <= 0) g.mesh.visible = false;
   }
 }// --- destruction ----------------------------------------------------------------
@@ -842,37 +878,42 @@ let thudCd = 0;
 
 // A column of voxels with a gap underneath loses its support: everything
 // above the gap starts falling as a group that crumples into rubble.
+// Interior plates and the core hang off the structure, not off columns.
 function colCollapse(b, ix, iz) {
   let support = 0, gap = -1, k = 0;
   for (let ly = 0; ly < b.ny; ly++) {
     const i = (ly * b.nz + iz) * b.nx + ix;
     const st = b.state[i];
+    const tp = b.type[i];
     if (st === ST_EMPTY) { if (gap < 0) gap = ly; continue; }
     if (gap >= 0) {
-      if (st === ST_INTACT) {
+      if (st === ST_INTACT && tp !== 7 && tp !== 8) {
         b.state[i] = ST_FALL;
         b.vy[i] = -0.5;
-        b.restY[i] = support + 0.5 + k * 0.62;   // crumple: the stack lands as a pile
-        b.jx[i] = (random() - 0.5) * 0.9;
-        b.jz[i] = (random() - 0.5) * 0.9;
+        b.delay[i] = k * 0.03;                   // the stack lets go top-down
+        b.restY[i] = support + VOX / 2 + k * 0.55;  // crumple: the stack lands as a pile
+        b.vx[i] = (random() - 0.5) * 1.4;
+        b.vz[i] = (random() - 0.5) * 1.4;
+        b.jx[i] = b.jz[i] = 0;
         b.rx[i] = b.rz[i] = 0;
-        b.hitP[i] = 0;
-        b.ax[i] = (random() - 0.5) * 2.4;
-        b.az[i] = (random() - 0.5) * 2.4;
+        b.hitP[i] = 0; b.bnc[i] = 0;
+        b.ax[i] = (random() - 0.5) * 3.2;
+        b.az[i] = (random() - 0.5) * 3.2;
         b.fall.push(i);
         k++;
       }
       continue;
     }
-    support = st === ST_INTACT ? Math.max(support, ly + 1) : Math.max(support, b.y[i] + 0.5);
+    support = st === ST_INTACT ? Math.max(support, (ly + 1) * VOX)
+      : Math.max(support, b.y[i] + VOX / 2);
   }
 }
 
 function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   flashAt(point, radius);
   flashLight.position.copy(point);
-  flashLight.intensity = 240 + radius * 20;
-  flashFlicker = 0.35;
+  flashLight.intensity = 90 + radius * 7;
+  flashFlicker = 0.22;
   const near = Math.max(0, 1 - point.distanceTo(player.pos) / 70);
   shake = Math.min(1, shake + (0.45 + radius * 0.03) * near);
   if (near > 0.45 && radius > 4) hitStop = Math.max(hitStop, 0.05 + near * 0.05);  // impact freeze on nearby blasts
@@ -880,11 +921,11 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   noise(0.22, 0.3, 2600);                          // crackle on top of the boom
   sound(72, 0.4, 'sine', 30, 0.5);
   sound(46, 0.7, 'sine', 34, 0.4);                 // sub rumble tail
-  emitFire(point, Math.min(46, 18 + radius * 4), radius * 0.4, 4 + radius * 0.6);
-  emitSmoke(point, Math.min(16, 6 + radius), radius * 0.6, 2.4);
-  emitSparks(point, 12 + radius * 2);
+  emitFire(point, Math.min(26, 8 + radius * 2.2), radius * 0.35, 3 + radius * 0.4);
+  emitSmoke(point, Math.min(18, 7 + radius * 1.2), radius * 0.5, 2.0, true);   // black core smoke
+  emitSparks(point, 8 + radius * 1.2);
   if (point.y < radius * 0.8) {
-    emitDust(point, 16, radius * 1.2);
+    emitDust(point, 14, radius * 1.2);
     shockRing(point, radius);
   }
   for (const d of debrisPool) {                    // shove loose debris outward
@@ -898,39 +939,70 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
       d.ang.set((random() - 0.5) * 14, (random() - 0.5) * 14, (random() - 0.5) * 14);
     }
   }
+  // Core of the blast vaporizes voxels; the ring around it gets thrown as
+  // ballistic chunks that arc out and crumple into a pile — rocket impact.
   let destroyed = 0;
+  const touched = [];
   for (const b of buildings) {
     if (Math.abs(b.cx - point.x) > radius + b.w || Math.abs(b.cz - point.z) > radius + b.d) continue;
-    const bx = b.cx - b.nx / 2, bz = b.cz - b.nz / 2;
-    const ix0 = Math.max(0, Math.floor(point.x - radius - bx));
-    const ix1 = Math.min(b.nx - 1, Math.ceil(point.x + radius - bx));
-    const iz0 = Math.max(0, Math.floor(point.z - radius - bz));
-    const iz1 = Math.min(b.nz - 1, Math.ceil(point.z + radius - bz));
-    const ly0 = Math.max(0, Math.floor(point.y - radius));
-    const ly1 = Math.min(b.ny - 1, Math.ceil(point.y + radius));
+    const bx = b.cx - b.nx * VOX / 2, bz = b.cz - b.nz * VOX / 2;
+    const ix0 = Math.max(0, Math.floor((point.x - radius - bx) / VOX));
+    const ix1 = Math.min(b.nx - 1, Math.ceil((point.x + radius - bx) / VOX));
+    const iz0 = Math.max(0, Math.floor((point.z - radius - bz) / VOX));
+    const iz1 = Math.min(b.nz - 1, Math.ceil((point.z + radius - bz) / VOX));
+    const ly0 = Math.max(0, Math.floor((point.y - radius) / VOX));
+    const ly1 = Math.min(b.ny - 1, Math.ceil((point.y + radius) / VOX));
+    const ri = radius * 0.55;
     let hit = false, cix0 = 1e9, cix1 = -1e9, ciz0 = 1e9, ciz1 = -1e9;
     for (let ly = ly0; ly <= ly1; ly++) for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
       const i = (ly * b.nz + iz) * b.nx + ix;
       if (b.state[i] !== ST_INTACT) continue;
-      const dx = point.x - (bx + ix + 0.5);
-      const dy = point.y - b.y[i];
-      const dz = point.z - (bz + iz + 0.5);
-      if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
-      b.state[i] = ST_EMPTY;
-      voxWrite(b, i);
+      const vx = bx + (ix + 0.5) * VOX, vz = bz + (iz + 0.5) * VOX;
+      const dx = vx - point.x, dy = b.y[i] - point.y, dz = vz - point.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d > radius) continue;
       destroyed++; hit = true;
-      if (credit) dmgScore += 120 * mul;
+      if (credit) dmgScore += 20 * mul;
       cix0 = Math.min(cix0, ix); cix1 = Math.max(cix1, ix);
       ciz0 = Math.min(ciz0, iz); ciz1 = Math.max(ciz1, iz);
+      if (d < ri) {
+        b.state[i] = ST_EMPTY;
+        voxWrite(b, i);
+        continue;
+      }
+      // launched chunk: velocity away from the blast, scaled by proximity
+      b.state[i] = ST_FALL;
+      const inv = 1 / Math.max(0.15, d);
+      const sp = 4 + (1 - d / radius) * 16;
+      b.vx[i] = dx * inv * sp; b.vz[i] = dz * inv * sp;
+      b.vy[i] = dy * inv * sp * 0.5 + 2.5 + random() * 3;
+      b.jx[i] = b.jz[i] = 0;
+      b.rx[i] = b.rz[i] = 0;
+      b.ax[i] = (random() - 0.5) * 10; b.az[i] = (random() - 0.5) * 10;
+      b.hitP[i] = 0; b.bnc[i] = 0; b.delay[i] = 0;
+      let sup = 0;                                // what the chunk lands on
+      for (let l2 = ly - 1; l2 >= 0; l2--) {
+        const j = (l2 * b.nz + iz) * b.nx + ix;
+        const st2 = b.state[j];
+        if (st2 === ST_INTACT) { sup = (l2 + 1) * VOX; break; }
+        if (st2 === ST_SETTLE || st2 === ST_FALL) { sup = b.y[j] + VOX / 2; break; }
+      }
+      b.restY[i] = sup + VOX / 2 + random() * 0.4;
+      b.fall.push(i);
+      voxWrite(b, i);
     }
     if (hit) {
       for (let ix = cix0; ix <= cix1; ix++) for (let iz = ciz0; iz <= ciz1; iz++) colCollapse(b, ix, iz);
+      touched.push(b);
     }
   }
+  for (const b of touched) {
+    b.mesh.instanceMatrix.needsUpdate = true;
+    voxBounds(b);
+  }
   if (destroyed) {
-    voxMesh.instanceMatrix.needsUpdate = true;
     _v1.copy(point);
-    debrisBurst(_v1, Math.min(8, 2 + destroyed / 12), radius * 1.2);
+    debrisBurst(_v1, Math.min(8, 2 + destroyed / 24), radius * 1.2);
   }
   for (const p of piles) {
     if (p.alive && Math.abs(point.x - p.x) < radius + p.hw && Math.abs(point.z - p.z) < radius + p.hd) clearPile(p);
@@ -949,15 +1021,19 @@ function updateCollapse(dt) {
     if (!b.fall.length) continue;
     for (let f = b.fall.length - 1; f >= 0; f--) {
       const i = b.fall[f];
+      if (b.delay[i] > 0) { b.delay[i] -= dt; continue; }
       b.vy[i] -= 26 * dt;
       b.y[i] += b.vy[i] * dt;
+      b.jx[i] += b.vx[i] * dt;
+      b.jz[i] += b.vz[i] * dt;
       b.rx[i] += b.ax[i] * dt;
       b.rz[i] += b.az[i] * dt;
       const ix = i % b.nx, iz = ((i / b.nx) | 0) % b.nz;
-      const x = b.cx - b.nx / 2 + ix + 0.5, z = b.cz - b.nz / 2 + iz + 0.5;
+      const x = b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX + b.jx[i];
+      const z = b.cz - b.nz * VOX / 2 + (iz + 0.5) * VOX + b.jz[i];
       // A voxel sweeping through your head hurts and shoves you sideways.
-      if (!b.hitP[i] && Math.abs(player.pos.x - x) < 0.9 && Math.abs(player.pos.z - z) < 0.9 &&
-          b.y[i] - 0.5 < player.pos.y + EYE + 0.2 && b.y[i] + 0.5 > player.pos.y) {
+      if (!b.hitP[i] && Math.abs(player.pos.x - x) < 0.7 && Math.abs(player.pos.z - z) < 0.7 &&
+          b.y[i] - VOX / 2 < player.pos.y + EYE + 0.2 && b.y[i] + VOX / 2 > player.pos.y) {
         b.hitP[i] = 1;
         _v2.set(x, b.y[i], z);
         hurt(25, _v2);
@@ -965,17 +1041,28 @@ function updateCollapse(dt) {
       }
       voxWrite(b, i);
       if (b.y[i] <= b.restY[i]) {
-        b.y[i] = b.restY[i];
-        b.state[i] = ST_SETTLE;
-        b.fall.splice(f, 1);
-        voxWrite(b, i);
-        _v1.set(x, b.y[i], z);
-        emitDust(_v1, 3, 1.2);
-        shake = Math.min(1, shake + 0.1 * Math.max(0, 1 - player.pos.distanceTo(_v1) / 40));
-        if (thudCd <= 0) { thudCd = 0.09; noise(0.16, 0.2, 280); }
+        if (!b.bnc[i] && b.vy[i] < -6) {          // one bounce off the pile below
+          b.bnc[i] = 1;
+          b.y[i] = b.restY[i];
+          b.vy[i] = -b.vy[i] * 0.26;
+          b.vx[i] *= 0.55; b.vz[i] *= 0.55;
+          b.ax[i] *= 0.6; b.az[i] *= 0.6;
+        } else {
+          b.y[i] = b.restY[i];
+          b.state[i] = ST_SETTLE;
+          b.fall.splice(f, 1);
+          b.rx[i] = (random() - 0.5) * 0.7;       // rubble lands tilted, not stacked
+          b.rz[i] = (random() - 0.5) * 0.7;
+          voxWrite(b, i);
+          _v1.set(x, b.y[i], z);
+          emitDust(_v1, 2, 0.9);
+          shake = Math.min(1, shake + 0.1 * Math.max(0, 1 - player.pos.distanceTo(_v1) / 40));
+          if (thudCd <= 0) { thudCd = 0.09; noise(0.16, 0.2, 280); }
+        }
       }
     }
-    voxMesh.instanceMatrix.needsUpdate = true;
+    b.mesh.instanceMatrix.needsUpdate = true;
+    voxBounds(b);
   }
 }
 
@@ -985,23 +1072,27 @@ function updateRebuild(dt) {
   if (isHeld('rebuild') && rebuildT <= 0) {
     rebuildT = 0.2;
     let restored = 0;
+    const touched = [];
     for (const b of buildings) {
       if (Math.hypot(b.cx - player.pos.x, b.cz - player.pos.z) > 40) continue;
       for (let t = 0; t < 8 && restored < 10; t++) {
         const i = (random() * b.state.length) | 0;
         const st = b.state[i];
-        if (st !== ST_EMPTY && st !== ST_SETTLE) continue;
+        if (b.slot[i] < 0 || (st !== ST_EMPTY && st !== ST_SETTLE)) continue;
         b.state[i] = ST_INTACT;
         b.y[i] = b.home[i];
         b.rx[i] = b.rz[i] = 0;
+        b.vx[i] = b.vz[i] = b.vy[i] = 0;
+        b.delay[i] = 0; b.bnc[i] = 0; b.jx[i] = b.jz[i] = 0;
         const f = b.fall.indexOf(i);
         if (f >= 0) b.fall.splice(f, 1);
         voxWrite(b, i);
         restored++;
+        if (!touched.includes(b)) touched.push(b);
       }
     }
     if (restored) {
-      voxMesh.instanceMatrix.needsUpdate = true;
+      for (const b of touched) { b.mesh.instanceMatrix.needsUpdate = true; voxBounds(b); }
       sound(280 + random() * 240, 0.09, 'triangle', 720, 0.06);
     }
   }
@@ -1156,7 +1247,7 @@ function applyDayNight(k) {
   }
   sun.color.lerpColors(DAY_SUN, NIGHT_SUN, k);
   sun.intensity = 2.6 - 2.0 * k;
-  hemi.intensity = 1.3 - 0.9 * k;
+  hemi.intensity = 1.6 - 1.05 * k;
   winLevel = 0.35 + 0.75 * k;
   if (starMat) starMat.opacity = 0.9 * k;
   if (sunDisc) sunDisc.material.opacity = 0.85 * (1 - k);
@@ -1261,16 +1352,16 @@ function updateRockets(dt) {
     if (!boom) {
       for (const b of buildings) {
         if (Math.abs(b.cx - r.pos.x) > b.w / 2 + 1 || Math.abs(b.cz - r.pos.z) > b.d / 2 + 1) continue;
-        const bx = b.cx - b.nx / 2, bz = b.cz - b.nz / 2;
-        const cxI = Math.floor(r.pos.x - bx + 0.5), czI = Math.floor(r.pos.z - bz + 0.5);
+        const bx = b.cx - b.nx * VOX / 2, bz = b.cz - b.nz * VOX / 2;
+        const cxI = Math.floor((r.pos.x - bx) / VOX), czI = Math.floor((r.pos.z - bz) / VOX);
         for (let iz = Math.max(0, czI - 1); iz <= Math.min(b.nz - 1, czI + 1) && !boom; iz++)
           for (let ix = Math.max(0, cxI - 1); ix <= Math.min(b.nx - 1, cxI + 1); ix++)
             for (let ly = 0; ly < b.ny && !boom; ly++) {
               const i = (ly * b.nz + iz) * b.nx + ix;
               const st = b.state[i];
               if (st !== ST_INTACT && st !== ST_SETTLE) continue;
-              if (Math.abs(r.pos.x - (bx + ix + 0.5)) < 0.8 && Math.abs(r.pos.z - (bz + iz + 0.5)) < 0.8 &&
-                  Math.abs(r.pos.y - b.y[i]) < 0.9) { boom = true; break; }
+              if (Math.abs(r.pos.x - (bx + (ix + 0.5) * VOX)) < 0.55 && Math.abs(r.pos.z - (bz + (iz + 0.5) * VOX)) < 0.55 &&
+                  Math.abs(r.pos.y - b.y[i]) < 0.55) { boom = true; break; }
             }
         if (boom) break;
       }
@@ -1455,7 +1546,7 @@ function updateTrain(dt) {
 // --- the heist: safe, beacon, extraction ------------------------------------------
 let safeMesh, safeBeacon, towerAntennaLight, extractionRing, extractionDisc, carryView;
 const extraction = new THREE.Vector3(-48, 0, -48);
-const TOWER_TOP = 45;
+const TOWER_TOP = 45.5;   // roof deck height: 15 storeys of 3 m + slab
 
 function buildHeistProps() {
   safeMesh = new THREE.Group();
@@ -1602,10 +1693,10 @@ function updatePlayer(dt) {
   for (let pass = 0; pass < 2; pass++) {
     for (const b of buildings) {
       if (Math.abs(b.cx - player.pos.x) > b.w / 2 + 2 || Math.abs(b.cz - player.pos.z) > b.d / 2 + 2) continue;
-      if (player.pos.y > b.ny + 1) continue;
-      const bx = b.cx - b.nx / 2, bz = b.cz - b.nz / 2;
-      const ix0 = Math.max(0, Math.floor(player.pos.x - 0.35 - bx)), ix1 = Math.min(b.nx - 1, Math.floor(player.pos.x + 0.35 - bx));
-      const iz0 = Math.max(0, Math.floor(player.pos.z - 0.35 - bz)), iz1 = Math.min(b.nz - 1, Math.floor(player.pos.z + 0.35 - bz));
+      if (player.pos.y > b.ny * VOX + 1) continue;
+      const bx = b.cx - b.nx * VOX / 2, bz = b.cz - b.nz * VOX / 2;
+      const ix0 = Math.max(0, Math.floor((player.pos.x - 0.35 - bx) / VOX)), ix1 = Math.min(b.nx - 1, Math.floor((player.pos.x + 0.35 - bx) / VOX));
+      const iz0 = Math.max(0, Math.floor((player.pos.z - 0.35 - bz) / VOX)), iz1 = Math.min(b.nz - 1, Math.floor((player.pos.z + 0.35 - bz) / VOX));
       const lyA = player.pos.y - 0.6, lyB = player.pos.y + 2.3;
       for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
         // Scan the whole column: settled rubble sits outside its home layer.
@@ -1613,11 +1704,11 @@ function updatePlayer(dt) {
           const i = (ly * b.nz + iz) * b.nx + ix;
           const st = b.state[i];
           if (st !== ST_INTACT && st !== ST_SETTLE) continue;
-          const vx = bx + ix + 0.5, vy = b.y[i], vz = bz + iz + 0.5;
-          if (vy + 0.5 < lyA || vy - 0.5 > lyB) continue;
-          const dx = 0.85 - Math.abs(player.pos.x - vx);
-          const dy = 1.4 - Math.abs(player.pos.y + 0.9 - vy);
-          const dz = 0.85 - Math.abs(player.pos.z - vz);
+          const vx = bx + (ix + 0.5) * VOX, vy = b.y[i], vz = bz + (iz + 0.5) * VOX;
+          if (vy + VOX / 2 < lyA || vy - VOX / 2 > lyB) continue;
+          const dx = VOX / 2 + 0.35 - Math.abs(player.pos.x - vx);
+          const dy = VOX / 2 + 0.9 - Math.abs(player.pos.y + 0.9 - vy);
+          const dz = VOX / 2 + 0.35 - Math.abs(player.pos.z - vz);
           if (dx <= 0 || dy <= 0 || dz <= 0) continue;
           if (dx < dy && dx < dz) {
             player.pos.x += (player.pos.x >= vx ? 1 : -1) * dx;
@@ -1796,7 +1887,7 @@ function buildViewModel() {
 }
 
 function build() {
-  groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: '#20283a', roughness: 1 }));
+  groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: '#2b3447', roughness: 1 }));
   groundMesh.rotation.x = -Math.PI / 2;
   groundMesh.receiveShadow = true;
   scene.add(groundMesh);
@@ -2009,8 +2100,11 @@ function endRound(won, { title, detail } = {}) {
 const STEP = 1 / 120, _clock = new THREE.Clock();
 let _accumulator = 0;
 
+let shadowT = 0;
 function frame() {
   const dt = Math.min(_clock.getDelta(), 0.1);
+  shadowT -= dt;
+  if (shadowT <= 0) { shadowT = 0.5; renderer.shadowMap.needsUpdate = true; }
   // Brief slow-motion on big hits: sells the impact without touching game rules.
   let sdt = dt;
   if (hitStop > 0) { hitStop -= dt; sdt = dt * 0.3; }

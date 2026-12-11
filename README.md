@@ -50,12 +50,14 @@ python3 -m http.server 8000
 - **The money train** runs a fixed loop on rails through the south street. Rockets or
   charges wreck its cars for **$85,000** each; wreck them all and it speeds off, then
   comes back whole.
-- **Demolition** is the sandbox half: every building is a shell of real voxels —
-  slab bands, window rows, corner columns and a roof parapet — and rockets punch
-  voxel-level holes in them. Columns that lose their support crumble into a
-  tumbling rubble pile you can climb and stand on, demolition charges (`K`) hit
-  twice as hard, and every destroyed voxel pays out. Hold `X` near the damage to
-  rebuild the block.
+- **Demolition** is the sandbox half: every building is a shell of half-metre
+  voxels — slab bands, a regular grid of windows with piers, corner columns, a
+  roof parapet — with a real interior inside: floor plates every storey and a
+  service core, so a blown hole reveals floors you can walk into. The blast core
+  vaporizes voxels and the ring around it is thrown as ballistic chunks that arc
+  out and crumple into a pile; columns that lose support collapse top-down into
+  rubble you can climb and stand on. Demolition charges (`K`) hit twice as hard
+  and every destroyed voxel pays out. Hold `X` near the damage to rebuild.
 - **Rounds & rivals:** five minutes a round. Daylight fades to night over the last
   stretch (lit windows and bloom take over), two rival crews walk the streets in
   powered exo-suits blasting facades for their own damage score, and when the
@@ -69,10 +71,12 @@ python3 -m http.server 8000
 ## Tech notes
 
 - Single `index.html`; three.js 0.180 vendored beside it (`three.min.js`, MIT).
-- Buildings are hollow voxel shells rendered as a single `InstancedMesh` (per-voxel
-  color, a per-instance `aLit` attribute feeding window glow through the standard
-  shader); destruction, column collapse, settled rubble, player collision and the
-  grapple proxies are all hand-rolled — no physics engine.
+- Buildings are hollow voxel shells with interiors, one frustum-culled
+  `InstancedMesh` per building holding only its solid voxels (per-voxel color,
+  a per-instance `aLit` attribute feeding window glow and a faint interior light
+  through the standard shader); blast chunks, column collapse, settled rubble,
+  player collision and the grapple proxies are all hand-rolled — no physics
+  engine. The shadow map refreshes at 2 Hz instead of every frame.
 - Custom particle engine: two pooled point clouds (additive fire/sparks, alpha
   smoke/dust) with a point-sprite shader, shockwave rings, muzzle flash, rocket
   smoke trails and collapse dust. Explosions shove loose debris around.
