@@ -50,10 +50,11 @@ python3 -m http.server 8000
 - **The money train** runs a fixed loop on rails through the south street. Rockets or
   charges wreck its cars for **$85,000** each; wreck them all and it speeds off, then
   comes back whole.
-- **Demolition** is the sandbox half: rockets punch holes through floors, unsupported
-  floors collapse and shatter, demolition charges (`K`) hit twice as hard. Every
-  destroyed floor pays **$2,500** and leaves a rubble pile you can walk on — tall
-  piles block a street until another blast clears them. Hold `X` near rubble to
+- **Demolition** is the sandbox half: every building is a shell of real voxels —
+  slab bands, window rows, corner columns and a roof parapet — and rockets punch
+  voxel-level holes in them. Columns that lose their support crumble into a
+  tumbling rubble pile you can climb and stand on, demolition charges (`K`) hit
+  twice as hard, and every destroyed voxel pays out. Hold `X` near the damage to
   rebuild the block.
 - **Rounds & rivals:** five minutes a round. Daylight fades to night over the last
   stretch (lit windows and bloom take over), two rival crews walk the streets in
@@ -68,9 +69,10 @@ python3 -m http.server 8000
 ## Tech notes
 
 - Single `index.html`; three.js 0.180 vendored beside it (`three.min.js`, MIT).
-- Buildings are stacks of destructible floor boxes with procedural canvas window
-  textures (lit windows glow through bloom at night); collapse, debris, explosions and
-  the grapple rope are all hand-rolled — no physics engine.
+- Buildings are hollow voxel shells rendered as a single `InstancedMesh` (per-voxel
+  color, a per-instance `aLit` attribute feeding window glow through the standard
+  shader); destruction, column collapse, settled rubble, player collision and the
+  grapple proxies are all hand-rolled — no physics engine.
 - Custom particle engine: two pooled point clouds (additive fire/sparks, alpha
   smoke/dust) with a point-sprite shader, shockwave rings, muzzle flash, rocket
   smoke trails and collapse dust. Explosions shove loose debris around.

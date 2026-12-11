@@ -284,75 +284,157 @@ let _helpFrom = 'title';// =====================================================
 // city, grapple to the tower roof, steal the safe, wreck the money train, and
 // haul it all to the extraction. Hold X to rebuild what you broke.
 // =============================================================================
-const FLOOR_H = 3;
+
 const CELL = 24, CITY_HALF = 64, BOUND = 62;
 const blockStart = i => -56 + i * CELL;
 const EYE = 1.62;
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
-const roofMat = new THREE.MeshStandardMaterial({ color: '#1b2133', roughness: 1 });
+
 const concreteTint = () => new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.background), 0.15 + random() * 0.55);
 
-let buildings = [], grappleTargets = [], windowMats = [];
+let grappleTargets = [];
 const player = { pos: new THREE.Vector3(0, 0, 58), vel: new THREE.Vector3(), health: 100, grounded: true, carrying: false };
 let health = 100, dmgScore = 0, trainScore = 0, safeScore = 0;
 let fireCd = 0, rebuildT = 0, hurtCd = 0, trainCd = 0, hornT = 6, hintT = 14, hurtFlash = 0;
 let bobT = 0, stepT = 0, camDip = 0, camRoll = 0, vmKick = 0, muzzleT = 0, strafeInput = 0;
 const waterT = { value: 0 };
-const fallingQ = [], rubble = [];
 
-// Windows: one canvas of concrete with a row of windows, some lit. The lit ones
-// also go on an emissive canvas so they glow and catch the bloom at night.
-function windowTextures(w) {
-  const cw = 256, ch = 96;
-  const c1 = document.createElement('canvas'); c1.width = cw; c1.height = ch;
-  const g1 = c1.getContext('2d');
-  g1.fillStyle = '#262d42'; g1.fillRect(0, 0, cw, ch);
-  for (let i = 0; i < 420; i++) {
-    g1.fillStyle = random() < 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.06)';
-    g1.fillRect(random() * cw, random() * ch, 2, 2);
-  }
-  const c2 = document.createElement('canvas'); c2.width = cw; c2.height = ch;
-  const g2 = c2.getContext('2d');
-  g2.fillStyle = '#000'; g2.fillRect(0, 0, cw, ch);
-  for (let i = 0; i < 3; i++) {
-    const x = 18 + i * 82, y = 20, ww = 58, hh = 56;
-    g1.fillStyle = '#0b0e17'; g1.fillRect(x - 3, y - 3, ww + 6, hh + 6);
-    const lit = random() < 0.45;
-    g1.fillStyle = lit ? '#c9a45e' : '#131a2b';
-    g1.fillRect(x, y, ww, hh);
-    g1.fillStyle = 'rgba(0,0,0,0.55)';
-    g1.fillRect(x + ww / 2 - 1, y, 2, hh); g1.fillRect(x, y + hh / 2 - 1, ww, 2);
-    if (lit) { g2.fillStyle = PALETTE.yellow; g2.fillRect(x, y, ww, hh); }
-  }
-  const t1 = new THREE.CanvasTexture(c1), t2 = new THREE.CanvasTexture(c2);
-  for (const t of [t1, t2]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; }
-  t1.repeat.set(Math.max(1, Math.round(w / 4.5)), 1);
-  t2.repeat.copy(t1.repeat);
-  return [t1, t2];
-}
+// --- buildings: real voxel structures -----------------------------------------
+// Each building is a hollow shell of 1 m voxels: a concrete slab band every
+// floor, a window row between the bands, corner columns, a roof slab and a
+// parapet ring. Destruction is voxel-level; columns with a gap underneath
+// collapse as tumbling chunks that crumple into rubble you can stand on.
+const ST_EMPTY = 0, ST_INTACT = 1, ST_FALL = 2, ST_SETTLE = 3;
+let buildings = [], voxMesh = null;
+const winUniform = { value: 1.1 };
+const _vm = new THREE.Matrix4(), _vq = new THREE.Quaternion(), _ve = new THREE.Euler(),
+  _vp = new THREE.Vector3(), _vs = new THREE.Vector3(), _vc = new THREE.Color();
+const voxHideMat = new THREE.MeshBasicMaterial({ visible: false });
 
 function makeBuilding(cx, cz, w, d, floors) {
-  const [t1, t2] = windowTextures(Math.max(w, d));
-  const sideMat = new THREE.MeshStandardMaterial({
-    map: t1, emissiveMap: t2, emissive: '#ffffff', emissiveIntensity: 1.2,
-    color: concreteTint(), roughness: 0.92, metalness: 0.04,
-  });
-  windowMats.push(sideMat);
-  sideMat.userData = { ph: random() * 6.28, spd: 0.6 + random() * 1.6 };
-  const mats = [sideMat, sideMat, roofMat, roofMat, sideMat, sideMat];
-  const segments = [];
-  for (let f = 0; f < floors; f++) {
-    const mesh = new THREE.Mesh(unitBox, mats);
-    mesh.scale.set(w, FLOOR_H, d);
-    mesh.position.set(cx, FLOOR_H / 2 + f * FLOOR_H, cz);
-    mesh.castShadow = mesh.receiveShadow = true;
-    scene.add(mesh);
-    const y = FLOOR_H / 2 + f * FLOOR_H;
-    segments.push({ mesh, y, homeY: y, alive: true, state: 'intact', fallVy: 0, targetY: 0, t: 0 });
-    grappleTargets.push(mesh);
+  const nx = Math.max(3, Math.round(w)), nz = Math.max(3, Math.round(d));
+  const ny = floors * 3 + 1;
+  const n = nx * nz * ny;
+  const b = {
+    cx, cz, w: nx, d: nz, floors, nx, nz, ny, id0: 0,
+    state: new Uint8Array(n).fill(ST_INTACT),
+    y: new Float32Array(n), home: new Float32Array(n),
+    vy: new Float32Array(n), restY: new Float32Array(n),
+    rx: new Float32Array(n), rz: new Float32Array(n),
+    jx: new Float32Array(n), jz: new Float32Array(n),
+    ax: new Float32Array(n), az: new Float32Array(n),
+    hitP: new Uint8Array(n),
+    type: new Uint8Array(n),
+    col: new Float32Array(n * 3), lit: new Float32Array(n),
+    fall: [],
+  };
+  const base = concreteTint();
+  const slab = new THREE.Color('#9096a2'), colm = new THREE.Color('#7b8290');
+  const glass = new THREE.Color('#141f2d'), litW = new THREE.Color('#d9ae66');
+  const roofC = new THREE.Color('#232a3d');
+  for (let ly = 0; ly < ny; ly++) {
+    const y = ly + 0.5;
+    const band = ly % 3;                       // 0 slab edge, 1 window row, 2 spandrel
+    const isRoof = ly === ny - 2, isPar = ly === ny - 1;
+    for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
+      const i = (ly * nz + iz) * nx + ix;
+      const per = ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1;
+      const corner = per && (ix === 0 || ix === nx - 1) && (iz === 0 || iz === nz - 1);
+      let type = 0, c = base;
+      if (isPar) { if (per) { type = 5; c = slab; } }
+      else if (isRoof) { type = 4; c = roofC; }
+      else if (per) {
+        if (corner) { type = 6; c = colm; }
+        else if (band === 0) { type = 3; c = slab; }
+        else if (band === 1 && random() < 0.55) {
+          type = 2;
+          if (random() < 0.45) { c = litW; b.lit[i] = 1; } else c = glass;
+        } else { type = 1; c = base; }
+      } else if (band === 0) { type = 3; c = slab; }
+      if (type) {
+        const j = 0.9 + random() * 0.2;
+        b.col[i * 3] = c.r * j; b.col[i * 3 + 1] = c.g * j; b.col[i * 3 + 2] = c.b * j;
+      } else b.state[i] = ST_EMPTY;
+      b.type[i] = type;
+      b.home[i] = b.y[i] = y;
+    }
   }
-  buildings.push({ cx, cz, w, d, h: FLOOR_H, floors, segments, sideMat, textures: [t1, t2] });
+  // Invisible proxy box: cheap raycast target for the grapple and charges.
+  const proxy = new THREE.Mesh(unitBox, voxHideMat);
+  proxy.scale.set(nx, ny, nz);
+  proxy.position.set(cx, ny / 2, cz);
+  scene.add(proxy);
+  b.proxy = proxy;
+  grappleTargets.push(proxy);
+  buildings.push(b);
+}
+
+// Write one voxel's instance matrix from its current state.
+function voxWrite(b, i) {
+  const st = b.state[i];
+  const ix = i % b.nx, iz = ((i / b.nx) | 0) % b.nz;
+  let rel = 0;
+  if (b.type[i] >= 1 && b.type[i] <= 2 || b.type[i] === 6) rel = 0.07;   // facade relief
+  else if (b.type[i] === 3) rel = -0.03;                                 // slab band recessed
+  const ox = ix === 0 ? -rel : ix === b.nx - 1 ? rel : 0;
+  const oz = iz === 0 ? -rel : iz === b.nz - 1 ? rel : 0;
+  _vp.set(b.cx - b.nx / 2 + ix + 0.5 + ox, b.y[i], b.cz - b.nz / 2 + iz + 0.5 + oz);
+  if (st === ST_FALL || st === ST_SETTLE) {
+    _vp.x += b.jx[i]; _vp.z += b.jz[i];
+    _ve.set(b.rx[i], 0, b.rz[i]); _vq.setFromEuler(_ve);
+  } else _vq.identity();
+  const s = st === ST_EMPTY ? 0 : 1;
+  _vs.set(s, s, s);
+  _vm.compose(_vp, _vq, _vs);
+  voxMesh.setMatrixAt(b.id0 + i, _vm);
+}
+
+function buildVoxMesh() {
+  let total = 0;
+  for (const b of buildings) total += b.nx * b.nz * b.ny;
+  const geo = unitBox.clone();
+  const aLit = new THREE.InstancedBufferAttribute(new Float32Array(total), 1);
+  aLit.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('aLit', aLit);
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05 });
+  // Lit windows feed their glow through a per-instance attribute so bloom
+  // catches them at night without a material per building.
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uWin = winUniform;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aLit;\nvarying float vLit;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uWin;\nvarying float vLit;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * uWin * vec3(1.0, 0.72, 0.32);');
+  };
+  voxMesh = new THREE.InstancedMesh(geo, mat, total);
+  voxMesh.castShadow = voxMesh.receiveShadow = true;
+  voxMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  let id = 0;
+  for (const b of buildings) {
+    b.id0 = id;
+    for (let i = 0; i < b.state.length; i++, id++) {
+      _vc.setRGB(b.col[i * 3], b.col[i * 3 + 1], b.col[i * 3 + 2]);
+      voxMesh.setColorAt(id, _vc);
+      aLit.array[id] = b.lit[i];
+      voxWrite(b, i);
+    }
+  }
+  voxMesh.instanceColor.needsUpdate = true;
+  scene.add(voxMesh);
+}
+
+function resetVoxels() {
+  for (const b of buildings) {
+    b.state.fill(ST_INTACT);
+    b.y.set(b.home);
+    b.vy.fill(0); b.rx.fill(0); b.rz.fill(0); b.hitP.fill(0); b.jx.fill(0); b.jz.fill(0);
+    b.fall.length = 0;
+    for (let i = 0; i < b.state.length; i++) voxWrite(b, i);
+  }
+  voxMesh.instanceMatrix.needsUpdate = true;
 }
 
 function genCity() {
@@ -757,28 +839,31 @@ function updateRings(dt) {
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 let thudCd = 0;
 
-function sphereBoxDistSq(point, b, s) {
-  const hx = b.w / 2, hy = b.h / 2, hz = b.d / 2;
-  const dx = Math.max(Math.abs(point.x - b.cx) - hx, 0);
-  const dy = Math.max(Math.abs(point.y - s.y) - hy, 0);
-  const dz = Math.max(Math.abs(point.z - b.cz) - hz, 0);
-  return dx * dx + dy * dy + dz * dz;
-}
-
-function destroySegment(b, s, mul, credit = true) {
-  s.alive = false;
-  s.state = 'destroyed';
-  s.mesh.visible = false;
-  rubble.push({ b, s });
-  spawnPile(b, s.y < b.floors * b.h * 0.35);
-  _v1.set(b.cx, s.y, b.cz);
-  debrisBurst(_v1, 6, Math.max(b.w, b.d) * 0.7);
-  if (credit) dmgScore += 2500 * mul;
-  let order = 0;
-  for (const up of b.segments) {
-    if (up.alive && up.state === 'intact' && up.y > s.y + 0.1) {
-      fallingQ.push({ b, s: up, t: 0.04 + order++ * 0.07 });
+// A column of voxels with a gap underneath loses its support: everything
+// above the gap starts falling as a group that crumples into rubble.
+function colCollapse(b, ix, iz) {
+  let support = 0, gap = -1, k = 0;
+  for (let ly = 0; ly < b.ny; ly++) {
+    const i = (ly * b.nz + iz) * b.nx + ix;
+    const st = b.state[i];
+    if (st === ST_EMPTY) { if (gap < 0) gap = ly; continue; }
+    if (gap >= 0) {
+      if (st === ST_INTACT) {
+        b.state[i] = ST_FALL;
+        b.vy[i] = -0.5;
+        b.restY[i] = support + 0.5 + k * 0.62;   // crumple: the stack lands as a pile
+        b.jx[i] = (random() - 0.5) * 0.9;
+        b.jz[i] = (random() - 0.5) * 0.9;
+        b.rx[i] = b.rz[i] = 0;
+        b.hitP[i] = 0;
+        b.ax[i] = (random() - 0.5) * 2.4;
+        b.az[i] = (random() - 0.5) * 2.4;
+        b.fall.push(i);
+        k++;
+      }
+      continue;
     }
+    support = st === ST_INTACT ? Math.max(support, ly + 1) : Math.max(support, b.y[i] + 0.5);
   }
 }
 
@@ -815,10 +900,36 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   let destroyed = 0;
   for (const b of buildings) {
     if (Math.abs(b.cx - point.x) > radius + b.w || Math.abs(b.cz - point.z) > radius + b.d) continue;
-    for (const s of b.segments) {
-      if (!s.alive || s.state !== 'intact') continue;
-      if (sphereBoxDistSq(point, b, s) < radius * radius) { destroySegment(b, s, mul, credit); destroyed++; }
+    const bx = b.cx - b.nx / 2, bz = b.cz - b.nz / 2;
+    const ix0 = Math.max(0, Math.floor(point.x - radius - bx));
+    const ix1 = Math.min(b.nx - 1, Math.ceil(point.x + radius - bx));
+    const iz0 = Math.max(0, Math.floor(point.z - radius - bz));
+    const iz1 = Math.min(b.nz - 1, Math.ceil(point.z + radius - bz));
+    const ly0 = Math.max(0, Math.floor(point.y - radius));
+    const ly1 = Math.min(b.ny - 1, Math.ceil(point.y + radius));
+    let hit = false, cix0 = 1e9, cix1 = -1e9, ciz0 = 1e9, ciz1 = -1e9;
+    for (let ly = ly0; ly <= ly1; ly++) for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+      const i = (ly * b.nz + iz) * b.nx + ix;
+      if (b.state[i] !== ST_INTACT) continue;
+      const dx = point.x - (bx + ix + 0.5);
+      const dy = point.y - b.y[i];
+      const dz = point.z - (bz + iz + 0.5);
+      if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
+      b.state[i] = ST_EMPTY;
+      voxWrite(b, i);
+      destroyed++; hit = true;
+      if (credit) dmgScore += 120 * mul;
+      cix0 = Math.min(cix0, ix); cix1 = Math.max(cix1, ix);
+      ciz0 = Math.min(ciz0, iz); ciz1 = Math.max(ciz1, iz);
     }
+    if (hit) {
+      for (let ix = cix0; ix <= cix1; ix++) for (let iz = ciz0; iz <= ciz1; iz++) colCollapse(b, ix, iz);
+    }
+  }
+  if (destroyed) {
+    voxMesh.instanceMatrix.needsUpdate = true;
+    _v1.copy(point);
+    debrisBurst(_v1, Math.min(8, 2 + destroyed / 12), radius * 1.2);
   }
   for (const p of piles) {
     if (p.alive && Math.abs(point.x - p.x) < radius + p.hw && Math.abs(point.z - p.z) < radius + p.hd) clearPile(p);
@@ -833,95 +944,64 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
 
 function updateCollapse(dt) {
   thudCd -= dt;
-  for (let i = fallingQ.length - 1; i >= 0; i--) {
-    const q = fallingQ[i];
-    q.t -= dt;
-    if (q.t > 0) continue;
-    fallingQ.splice(i, 1);
-    const s = q.s;
-    if (s.state !== 'intact' || !s.alive) continue;
-    let support = 0;
-    const bottom = s.y - q.b.h / 2;
-    for (const o of q.b.segments) {
-      if (o !== s && o.alive && o.state === 'intact' && o.y + q.b.h / 2 <= bottom + 0.01) support = Math.max(support, o.y + q.b.h / 2);
-    }
-    s.state = 'falling';
-    s.fallVy = 0;
-    s.hitPlayer = false;
-    s.targetY = support;
-  }
   for (const b of buildings) {
-    for (const s of b.segments) {
-      if (s.state !== 'falling') continue;
-      s.fallVy -= 26 * dt;
-      s.y += s.fallVy * dt;
-      s.mesh.position.y = s.y;
-      s.mesh.rotation.z += dt * 0.55;
-      s.mesh.rotation.x += dt * 0.3;
-      // A slab sweeping through your head hurts and shoves you sideways.
-      if (!s.hitPlayer && Math.abs(player.pos.x - b.cx) < b.w / 2 + 0.4 && Math.abs(player.pos.z - b.cz) < b.d / 2 + 0.4 &&
-          s.y - b.h / 2 < player.pos.y + EYE + 0.3 && s.y + b.h / 2 > player.pos.y + 0.2) {
-        s.hitPlayer = true;
-        _v2.set(b.cx, s.y, b.cz);
-        hurt(40, _v2);
-        emitDust(_v2, 8, 2.2);
+    if (!b.fall.length) continue;
+    for (let f = b.fall.length - 1; f >= 0; f--) {
+      const i = b.fall[f];
+      b.vy[i] -= 26 * dt;
+      b.y[i] += b.vy[i] * dt;
+      b.rx[i] += b.ax[i] * dt;
+      b.rz[i] += b.az[i] * dt;
+      const ix = i % b.nx, iz = ((i / b.nx) | 0) % b.nz;
+      const x = b.cx - b.nx / 2 + ix + 0.5, z = b.cz - b.nz / 2 + iz + 0.5;
+      // A voxel sweeping through your head hurts and shoves you sideways.
+      if (!b.hitP[i] && Math.abs(player.pos.x - x) < 0.9 && Math.abs(player.pos.z - z) < 0.9 &&
+          b.y[i] - 0.5 < player.pos.y + EYE + 0.2 && b.y[i] + 0.5 > player.pos.y) {
+        b.hitP[i] = 1;
+        _v2.set(x, b.y[i], z);
+        hurt(25, _v2);
+        emitDust(_v2, 5, 1.6);
       }
-      if (s.y - b.h / 2 <= s.targetY + 0.02) {
-        s.alive = false;
-        s.state = 'destroyed';
-        s.mesh.visible = false;
-        rubble.push({ b, s });
-        spawnPile(b, true);
-        _v1.set(b.cx, s.targetY + 0.6, b.cz);
-        debrisBurst(_v1, 4, Math.max(b.w, b.d) * 0.8);
-        emitDust(_v1, 9, Math.max(b.w, b.d) * 0.9);
-        emitSmoke(_v1, 3, b.w * 0.5, 1.6);
-        shake = Math.min(1, shake + 0.18 * Math.max(0, 1 - player.pos.distanceTo(_v1) / 45));
-        if (thudCd <= 0) { thudCd = 0.09; noise(0.18, 0.22, 300); }
+      voxWrite(b, i);
+      if (b.y[i] <= b.restY[i]) {
+        b.y[i] = b.restY[i];
+        b.state[i] = ST_SETTLE;
+        b.fall.splice(f, 1);
+        voxWrite(b, i);
+        _v1.set(x, b.y[i], z);
+        emitDust(_v1, 3, 1.2);
+        shake = Math.min(1, shake + 0.1 * Math.max(0, 1 - player.pos.distanceTo(_v1) / 40));
+        if (thudCd <= 0) { thudCd = 0.09; noise(0.16, 0.2, 280); }
       }
     }
+    voxMesh.instanceMatrix.needsUpdate = true;
   }
 }
 
-// Rebuild: hold X and nearby destroyed floors pop back into place.
+// Rebuild: hold X and nearby destroyed voxels pop back into place.
 function updateRebuild(dt) {
   rebuildT -= dt;
-  if (isHeld('rebuild') && rebuildT <= 0 && rubble.length) {
-    rebuildT = 0.32;
-    const candidates = [];
-    for (const r of rubble) {
-      if (r.s.state === 'destroyed' && Math.hypot(r.b.cx - player.pos.x, r.b.cz - player.pos.z) < 40) candidates.push(r);
-    }
-    if (candidates.length) {
-      const r = candidates[Math.floor(random() * candidates.length)];
-      rubble.splice(rubble.indexOf(r), 1);
-      r.s.state = 'restoring';
-      r.s.t = 0;
-      r.s.y = r.s.homeY;
-      r.s.mesh.visible = true;
-      r.s.mesh.scale.y = 0.02;
-      sound(280 + random() * 240, 0.09, 'triangle', 720, 0.06);
-    }
-  }
-  for (const b of buildings) {
-    for (const s of b.segments) {
-      if (s.state !== 'restoring') continue;
-      s.t += dt / 0.4;
-      const k = Math.min(1, s.t);
-      const e = 1 - Math.pow(1 - k, 3);
-      s.mesh.scale.y = b.h * Math.max(0.02, e);
-      s.mesh.position.y = (s.y - b.h / 2) + (b.h * e) / 2;
-      if (k >= 1) {
-        s.state = 'intact';
-        s.alive = true;
-        s.mesh.scale.y = b.h;
-        s.mesh.position.y = s.y;
-        s.mesh.rotation.set(0, 0, 0);
-        if (b.segments.every(o => o.alive && o.state === 'intact')) {
-          const p = piles.find(x => x.b === b && x.alive);
-          if (p) clearPile(p);
-        }
+  if (isHeld('rebuild') && rebuildT <= 0) {
+    rebuildT = 0.2;
+    let restored = 0;
+    for (const b of buildings) {
+      if (Math.hypot(b.cx - player.pos.x, b.cz - player.pos.z) > 40) continue;
+      for (let t = 0; t < 8 && restored < 10; t++) {
+        const i = (random() * b.state.length) | 0;
+        const st = b.state[i];
+        if (st !== ST_EMPTY && st !== ST_SETTLE) continue;
+        b.state[i] = ST_INTACT;
+        b.y[i] = b.home[i];
+        b.rx[i] = b.rz[i] = 0;
+        const f = b.fall.indexOf(i);
+        if (f >= 0) b.fall.splice(f, 1);
+        voxWrite(b, i);
+        restored++;
       }
+    }
+    if (restored) {
+      voxMesh.instanceMatrix.needsUpdate = true;
+      sound(280 + random() * 240, 0.09, 'triangle', 720, 0.06);
     }
   }
 }
@@ -1074,8 +1154,8 @@ function applyDayNight(k) {
     scene.fog.color.copy(scene.background);
   }
   sun.color.lerpColors(DAY_SUN, NIGHT_SUN, k);
-  sun.intensity = 2.3 - 1.8 * k;
-  hemi.intensity = 1.05 - 0.73 * k;
+  sun.intensity = 2.6 - 2.0 * k;
+  hemi.intensity = 1.15 - 0.8 * k;
   winLevel = 0.35 + 0.75 * k;
   if (starMat) starMat.opacity = 0.9 * k;
   if (sunDisc) sunDisc.material.opacity = 0.85 * (1 - k);
@@ -1084,18 +1164,7 @@ function applyDayNight(k) {
 }
 
 function rebuildCity() {
-  for (const b of buildings) {
-    for (const s of b.segments) {
-      s.alive = true; s.state = 'intact'; s.fallVy = 0; s.t = 0;
-      s.y = s.homeY;
-      s.mesh.visible = true;
-      s.mesh.scale.set(b.w, b.h, b.d);
-      s.mesh.position.y = s.y;
-      s.mesh.rotation.set(0, 0, 0);
-    }
-  }
-  fallingQ.length = 0;
-  rubble.length = 0;
+  resetVoxels();
   clearAllPiles();
   for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
   for (const c of charges) { c.active = false; c.mesh.visible = false; c.mat.emissiveIntensity = 0.3; }
@@ -1191,10 +1260,17 @@ function updateRockets(dt) {
     if (!boom) {
       for (const b of buildings) {
         if (Math.abs(b.cx - r.pos.x) > b.w / 2 + 1 || Math.abs(b.cz - r.pos.z) > b.d / 2 + 1) continue;
-        for (const s of b.segments) {
-          if (!s.alive || s.state !== 'intact') continue;
-          if (sphereBoxDistSq(r.pos, b, s) < 0.0625) { boom = true; break; }
-        }
+        const bx = b.cx - b.nx / 2, bz = b.cz - b.nz / 2;
+        const cxi = Math.floor(r.pos.x - bx + 0.5), czi = Math.floor(r.pos.z - bz + 0.5), lyi = Math.floor(r.pos.y);
+        for (let ly = Math.max(0, lyi - 1); ly <= Math.min(b.ny - 1, lyi + 1) && !boom; ly++)
+          for (let iz = Math.max(0, czi - 1); iz <= Math.min(b.nz - 1, czi + 1) && !boom; iz++)
+            for (let ix = Math.max(0, cxi - 1); ix <= Math.min(b.nx - 1, cxi + 1); ix++) {
+              const i = (ly * b.nz + iz) * b.nx + ix;
+              const st = b.state[i];
+              if (st !== ST_INTACT && st !== ST_SETTLE) continue;
+              if (Math.abs(r.pos.x - (bx + ix + 0.5)) < 0.8 && Math.abs(r.pos.z - (bz + iz + 0.5)) < 0.8 &&
+                  Math.abs(r.pos.y - b.y[i]) < 0.9) { boom = true; break; }
+            }
         if (boom) break;
       }
     }
@@ -1520,24 +1596,30 @@ function updatePlayer(dt) {
   player.pos.x = THREE.MathUtils.clamp(player.pos.x, -BOUND, BOUND);
   player.pos.z = THREE.MathUtils.clamp(player.pos.z, -BOUND, BOUND);
 
-  // Solid floors: push the player out along the shallowest axis.
+  // Solid voxels: push the player out along the shallowest axis.
   player.grounded = false;
   for (let pass = 0; pass < 2; pass++) {
     for (const b of buildings) {
       if (Math.abs(b.cx - player.pos.x) > b.w / 2 + 2 || Math.abs(b.cz - player.pos.z) > b.d / 2 + 2) continue;
-      if (player.pos.y > b.floors * b.h + 1) continue;
-      for (const s of b.segments) {
-        if (!s.alive || s.state !== 'intact') continue;
-        const hx = b.w / 2 + 0.35, hy = b.h / 2 + 0.9, hz = b.d / 2 + 0.35;
-        const dx = hx - Math.abs(player.pos.x - b.cx);
-        const dy = hy - Math.abs(player.pos.y + 0.9 - s.y);
-        const dz = hz - Math.abs(player.pos.z - b.cz);
+      if (player.pos.y > b.ny + 1) continue;
+      const bx = b.cx - b.nx / 2, bz = b.cz - b.nz / 2;
+      const ix0 = Math.max(0, Math.floor(player.pos.x - 0.35 - bx)), ix1 = Math.min(b.nx - 1, Math.floor(player.pos.x + 0.35 - bx));
+      const iz0 = Math.max(0, Math.floor(player.pos.z - 0.35 - bz)), iz1 = Math.min(b.nz - 1, Math.floor(player.pos.z + 0.35 - bz));
+      const ly0 = Math.max(0, Math.floor(player.pos.y)), ly1 = Math.min(b.ny - 1, Math.floor(player.pos.y + 1.7));
+      for (let ly = ly0; ly <= ly1; ly++) for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const i = (ly * b.nz + iz) * b.nx + ix;
+        const st = b.state[i];
+        if (st !== ST_INTACT && st !== ST_SETTLE) continue;
+        const vx = bx + ix + 0.5, vy = b.y[i], vz = bz + iz + 0.5;
+        const dx = 0.85 - Math.abs(player.pos.x - vx);
+        const dy = 1.4 - Math.abs(player.pos.y + 0.9 - vy);
+        const dz = 0.85 - Math.abs(player.pos.z - vz);
         if (dx <= 0 || dy <= 0 || dz <= 0) continue;
         if (dx < dy && dx < dz) {
-          player.pos.x += (player.pos.x >= b.cx ? 1 : -1) * dx;
+          player.pos.x += (player.pos.x >= vx ? 1 : -1) * dx;
           player.vel.x = 0;
         } else if (dy < dz) {
-          if (player.pos.y + 0.9 > s.y) {
+          if (player.pos.y + 0.9 > vy) {
             player.pos.y += dy;
             if (player.vel.y < 0) {
               if (player.vel.y < -16) hurt((-player.vel.y - 16) * 3.5, null);
@@ -1549,7 +1631,7 @@ function updatePlayer(dt) {
             player.vel.y = Math.min(player.vel.y, 0);
           }
         } else {
-          player.pos.z += (player.pos.z >= b.cz ? 1 : -1) * dz;
+          player.pos.z += (player.pos.z >= vz ? 1 : -1) * dz;
           player.vel.z = 0;
         }
       }
@@ -1709,7 +1791,7 @@ function buildViewModel() {
 }
 
 function build() {
-  groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: '#151a29', roughness: 1 }));
+  groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: '#20283a', roughness: 1 }));
   groundMesh.rotation.x = -Math.PI / 2;
   groundMesh.receiveShadow = true;
   scene.add(groundMesh);
@@ -1732,6 +1814,7 @@ function build() {
   scene.add(new THREE.Points(starGeo, starMat));
 
   genCity();
+  buildVoxMesh();
   buildDebris();
   buildFlashes();
   buildRockets();
@@ -1748,18 +1831,7 @@ function build() {
 }
 
 function reset() {
-  for (const b of buildings) {
-    for (const s of b.segments) {
-      s.alive = true; s.state = 'intact'; s.fallVy = 0; s.t = 0;
-      s.y = s.homeY;
-      s.mesh.visible = true;
-      s.mesh.scale.set(b.w, b.h, b.d);
-      s.mesh.position.y = s.y;
-      s.mesh.rotation.set(0, 0, 0);
-    }
-  }
-  fallingQ.length = 0;
-  rubble.length = 0;
+  resetVoxels();
   clearAllPiles();
   for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
   for (const f of flashPool) { f.active = false; f.mesh.visible = false; }
@@ -1830,10 +1902,7 @@ function draw(dt) {
 
   const now = performance.now();
   waterT.value = now * 0.001;
-  for (const m of windowMats) {
-    const u = m.userData;
-    m.emissiveIntensity = winLevel * (0.9 + 0.1 * Math.sin(now * 0.001 * u.spd + u.ph));
-  }
+  winUniform.value = winLevel * (0.9 + 0.1 * Math.sin(now * 0.0011));
   if (safeMesh.visible) {
     safeMesh.rotation.y += dt * 0.8;
     safeMesh.position.y = TOWER_TOP + 0.63 + Math.sin(now / 400) * 0.08;
