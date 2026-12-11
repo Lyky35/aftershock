@@ -1,0 +1,70 @@
+# AFTERSHOCK
+
+![Aftershock](screenshot.png)
+
+A standalone three.js recreation of the heist-destruction sandbox **Aftershock** by
+[@mattshumer](https://www.spawn.co/@mattshumer/aftershock) on [Spawn](https://www.spawn.co)
+— rebuilt from scratch as an original single-player browser game. One HTML file, one
+vendored three.js, no build step, no network needed.
+
+Steal the 1,281 kg safe off the penthouse tower roof, wreck the money train on its
+loop through the streets, or just take the whole city apart floor by floor. Hold
+**X** and what you broke grows back.
+
+## Play
+
+Open `index.html` in any browser (double-click works — everything is local), or serve
+the folder:
+
+```sh
+python3 -m http.server 8000
+# then visit http://localhost:8000
+```
+
+`#seed=1` in the URL replays the same city every run.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| `W A S D` | Move |
+| Mouse / arrow keys | Look around (click the page to capture the mouse) |
+| `Space` | Jump · climb while grappling |
+| `Shift` | Sprint |
+| Click / `E` | Fire rocket · grab the safe |
+| Hold `Alt` / right mouse | Grapple to whatever you aim at |
+| `0` | Winch — haul yourself up fast while grappling |
+| `K` | Plant a demolition charge (bigger blast, double value) |
+| Hold `X` | Rebuild nearby destroyed floors |
+| `Esc` / `P` | Pause |
+| `M` | Sound on/off |
+| `?` | Controls |
+
+## The loop
+
+- **The safe** sits on the 45 m tower roof in the middle of the city — the red beacon
+  marks it from anywhere. Grapple or winch your way up, grab it with `E`, and carry it
+  (slowly) to the green extraction zone across town. That's the win: **$1,281,000**.
+- **The money train** runs a fixed loop on rails through the south street. Rockets or
+  charges wreck its cars for **$85,000** each; wreck them all and it speeds off, then
+  comes back whole.
+- **Demolition** is the sandbox half: rockets punch holes through floors, unsupported
+  floors collapse and shatter, demolition charges (`K`) hit twice as hard. Every
+  destroyed floor pays **$2,500**. Hold `X` near rubble to rebuild the block.
+- Watch your health: your own blasts, the train, and long falls all hurt.
+
+## Tech notes
+
+- Single `index.html`; three.js 0.180 vendored beside it (`three.min.js`, MIT).
+- Buildings are stacks of destructible floor boxes with procedural canvas window
+  textures (lit windows glow through bloom at night); collapse, debris, explosions and
+  the grapple rope are all hand-rolled — no physics engine.
+- Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
+  pointer-lock mouse look with arrow-key fallback.
+- Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,
+  lose, pause and rebuild all verified with no console errors.
+
+## Credits
+
+An original tribute/recreation — not affiliated with or derived from Spawn's codebase.
+Game concept by Matt Shumer's *Aftershock* on Spawn.co.

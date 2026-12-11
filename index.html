@@ -1,0 +1,1244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aftershock</title>
+<meta name="description" content="Steal the 1,281 kg penthouse safe, wreck the money train, take the city apart — a standalone three.js heist sandbox">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; display: none; }
+  body.playing #hud { display: block; }
+  #objectives { position: absolute; top: 18px; left: 20px; font-size: 15px; line-height: 1.8; text-shadow: 0 1px 3px #000; }
+  #objectives .done { color: var(--green); }
+  #objectives .hot { color: var(--accent); }
+  #money { position: absolute; top: 14px; right: 20px; text-align: right; }
+  #score { font-size: 26px; color: var(--accent); text-shadow: 0 1px 4px #000; }
+  #health { width: 180px; height: 8px; margin: 6px 0 0 auto; background: color-mix(in srgb, var(--foreground) 15%, transparent); border-radius: 4px; overflow: hidden; }
+  #health-fill { height: 100%; width: 100%; background: var(--green); border-radius: 4px; }
+  #crosshair { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 22px; color: color-mix(in srgb, var(--foreground) 85%, transparent); text-shadow: 0 0 4px #000; }
+  #prompt { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); font-size: 19px; color: var(--accent); text-shadow: 0 1px 4px #000; white-space: nowrap; }
+  #hint { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); font-size: 13px; color: color-mix(in srgb, var(--foreground) 60%, transparent); text-shadow: 0 1px 3px #000; white-space: nowrap; }
+  #hurt-flash { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 55%, color-mix(in srgb, var(--red) 55%, transparent) 100%); }
+  .screen { position: fixed; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
+  .screen.show { display: grid; }
+  .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); max-width: 720px; }
+  .screen button { pointer-events: auto; }
+  .screen h1 { margin: 0 0 16px; font-size: 60px; letter-spacing: 6px; color: var(--accent); }
+  .screen p { margin: 8px 0; font-size: 17px; }
+  .key { color: var(--accent); }
+  .dim { color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 16px; text-align: left; }
+</style>
+<script src="three.min.js"></script>
+</head>
+<body>
+<div id="hud">
+  <div id="hurt-flash"></div>
+  <div id="objectives">
+    <div id="obj-safe">&#9670; SAFE <span id="safe-info">&mdash;</span></div>
+    <div id="obj-train">&#9670; TRAIN <span id="train-info">&mdash;</span></div>
+  </div>
+  <div id="money"><span id="score">$0</span><div id="health"><div id="health-fill"></div></div></div>
+  <div id="crosshair">+</div>
+  <div id="prompt"></div>
+  <div id="hint"></div>
+</div>
+
+<div id="title" class="screen show"><div>
+  <h1>AFTERSHOCK</h1>
+  <p>Steal the 1,281 kg penthouse safe. Wreck the money train. Take the city apart.</p>
+  <p><span class="key">WASD</span> move · <span class="key">MOUSE</span> look · <span class="key">CLICK</span>/<span class="key">E</span> rocket · <span class="key">HOLD ALT</span> grapple · <span class="key">SPACE</span> to start</p>
+  <p class="dim">? for all controls &nbsp;·&nbsp; an original tribute to Aftershock by @mattshumer on Spawn</p>
+</div></div>
+
+<div id="paused" class="screen"><div>
+  <h1>PAUSED</h1>
+  <p>Press <span class="key">Esc</span> to resume &nbsp;·&nbsp; click to re-capture the mouse</p>
+</div></div>
+
+<div id="over" class="screen"><div>
+  <h1 id="over-title">GAME OVER</h1>
+  <p id="over-detail"></p>
+  <p id="over-best" class="key"></p>
+  <p>Press <span class="key">Space</span> to play again</p>
+</div></div>
+
+<div id="help" class="screen"><div>
+  <h1>CONTROLS</h1>
+  <table>
+    <tr><td class="key">W A S D</td><td>Move</td></tr>
+    <tr><td class="key">Mouse / Arrows</td><td>Look around</td></tr>
+    <tr><td class="key">Space</td><td>Jump (also climb while grappling)</td></tr>
+    <tr><td class="key">Shift</td><td>Sprint</td></tr>
+    <tr><td class="key">Click / E</td><td>Fire rocket · grab the safe</td></tr>
+    <tr><td class="key">Hold Alt / Right mouse</td><td>Grapple to what you aim at</td></tr>
+    <tr><td class="key">0</td><td>Winch: haul yourself up fast while grappling</td></tr>
+    <tr><td class="key">K</td><td>Plant a demolition charge (bigger blast, double value)</td></tr>
+    <tr><td class="key">Hold X</td><td>Rebuild: restore nearby destroyed floors</td></tr>
+    <tr><td class="key">Esc / P</td><td>Pause</td></tr>
+    <tr><td class="key">M</td><td>Sound on or off</td></tr>
+    <tr><td class="key">?</td><td>This help</td></tr>
+  </table>
+  <p class="dim">Press any key to close</p>
+</div></div>
+
+<script type="module">
+
+// =============================================================================
+// SETTINGS
+// =============================================================================
+const NAME = 'aftershock';
+const PALETTE = {
+  mode: 'dark',
+  background: '#10141f', foreground: '#e8e6df', accent: '#ffb347', muted: '#39415a',
+  red: '#ff5a5a', green: '#59d98c', yellow: '#ffd166', blue: '#6fa8ff',
+  magenta: '#c792ea', cyan: '#59d9d0', orange: '#ff9e64',
+};
+for (const [key, value] of Object.entries(PALETTE)) document.documentElement.style.setProperty(`--${key}`, value);
+
+function launchParam(name) {
+  return new URLSearchParams(location.hash.slice(1)).get(name);
+}
+
+// Saved data. Storage can fail or hold junk; the game must still run.
+const saved = {
+  get(key, fallback) { try { const v = JSON.parse(localStorage.getItem(`aftershock:${key}`)); return v ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`aftershock:${key}`, JSON.stringify(value)); } catch {} },
+  remove(key) { try { localStorage.removeItem(`aftershock:${key}`); } catch {} },
+};
+
+// Seeded randomness, so #seed=1 builds the same city on every run.
+const FIXED_SEED = launchParam('seed') !== null;
+let _seed = Number(launchParam('seed') ?? Date.now()) >>> 0;
+function random() {
+  _seed = (_seed + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(_seed ^ (_seed >>> 15), _seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+// Without WebGL nothing can draw, so say so in the window rather than show a title screen that never starts.
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (error) {
+  for (const screen of document.querySelectorAll('.screen, #hud')) screen.remove();
+  document.body.insertAdjacentHTML('beforeend', '<div class="screen show"><div><h1>NO 3D</h1><p>This game needs WebGL, and the browser could not start it on this computer.</p><p class="dim"></p></div></div>');
+  document.querySelector('.screen .dim').textContent = error.message;
+  throw error;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const canvas = renderer.domElement;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(PALETTE.background);
+scene.fog = new THREE.Fog(PALETTE.background, 55, 175);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 400);
+
+// Lit this way, a MeshStandardMaterial shows close to its palette colour.
+scene.add(new THREE.HemisphereLight('#8fa3cc', PALETTE.background, 0.75));
+const sun = new THREE.DirectionalLight('#ffd9a0', 1.6);
+sun.position.set(40, 70, 25);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 220 });
+scene.add(sun);
+scene.add(sun.target);
+
+// One shared flash light travels to each explosion instead of a light per blast.
+const flashLight = new THREE.PointLight('#ffb347', 0, 40, 1.8);
+scene.add(flashLight);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (typeof resized === 'function') resized();
+});
+
+// Keys. isHeld() is what is down now. wasPressed() is what went down since it was last asked.
+const ACTIONS = {
+  left: ['KeyA'], right: ['KeyD'], up: ['KeyW'], down: ['KeyS'],
+  lookLeft: ['ArrowLeft'], lookRight: ['ArrowRight'], lookUp: ['ArrowUp'], lookDown: ['ArrowDown'],
+  jump: ['Space'], action: ['Space', 'Enter'], fire: ['KeyE'], pause: ['Escape', 'KeyP'],
+  mute: ['KeyM'], help: ['Slash'], grapple: ['AltLeft', 'AltRight'], winch: ['Digit0'],
+  charge: ['KeyK'], rebuild: ['KeyX'], sprint: ['ShiftLeft', 'ShiftRight'],
+};
+const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
+let _inStep = false;
+const isHeld = action => ACTIONS[action].some(code => _held.has(code));
+const wasPressed = action => ACTIONS[action].some(code => (_inStep ? _stepPressed : _pressed).has(code));
+addEventListener('keydown', event => {
+  if (Object.values(ACTIONS).flat().includes(event.code)) event.preventDefault();
+  if (!event.repeat) { _pressed.add(event.code); _stepPressed.add(event.code); }
+  _held.add(event.code);
+  _unlockSound();
+});
+addEventListener('keyup', event => _held.delete(event.code));
+addEventListener('blur', () => { _held.clear(); _downBtns.clear(); });
+
+// The mouse: buttons held, clicks, and look while pointer-locked.
+const _downBtns = new Set(), _clicks = new Set(), _stepClicks = new Set();
+const mouseDown = button => _downBtns.has(button);
+const wasClicked = (button = 0) => (_inStep ? _stepClicks : _clicks).has(button);
+addEventListener('pointerdown', event => { _downBtns.add(event.button); _clicks.add(event.button); _stepClicks.add(event.button); _unlockSound(); });
+addEventListener('pointerup', event => _downBtns.delete(event.button));
+canvas.addEventListener('contextmenu', event => event.preventDefault());
+document.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });
+
+let yaw = 0, pitch = -0.05;
+addEventListener('mousemove', event => {
+  if (document.pointerLockElement !== canvas || state !== 'playing') return;
+  yaw -= event.movementX * 0.0024;
+  pitch = THREE.MathUtils.clamp(pitch - event.movementY * 0.0024, -1.45, 1.45);
+});
+
+function lockPointer() {
+  try { const p = canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch {}
+}
+document.addEventListener('pointerlockchange', () => {
+  if (!document.pointerLockElement && state === 'playing') show('paused');
+});
+canvas.addEventListener('click', () => { if (state === 'playing' && !document.pointerLockElement) lockPointer(); });
+
+// Sound, synthesized so the game stays one file. Browsers allow it only after a key press or click.
+let _audio = null, _muted = saved.get('muted', false);
+function _unlockSound() {
+  try { _audio ??= new AudioContext(); _audio.resume(); } catch {}
+}
+function sound(freq = 440, seconds = 0.1, type = 'square', slideTo = freq, volume = 0.15) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, osc = _audio.createOscillator(), gain = _audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t + seconds);
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  osc.connect(gain).connect(_audio.destination);
+  osc.start(t);
+  osc.stop(t + seconds);
+}
+// Noise for knocks, thuds, explosions and mechanical clicks: lower `tone` sounds duller.
+function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, buffer = _audio.createBuffer(1, Math.ceil(_audio.sampleRate * seconds), _audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const source = _audio.createBufferSource(), filter = _audio.createBiquadFilter(), gain = _audio.createGain();
+  source.buffer = buffer;
+  filter.type = 'lowpass';
+  filter.frequency.value = tone;
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  source.connect(filter).connect(gain).connect(_audio.destination);
+  source.start(t);
+}
+
+const $ = id => document.getElementById(id);
+let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
+let _helpFrom = 'title';// =============================================================================
+// THE GAME — Aftershock: a first-person heist sandbox. Blow floors out of the
+// city, grapple to the tower roof, steal the safe, wreck the money train, and
+// haul it all to the extraction. Hold X to rebuild what you broke.
+// =============================================================================
+const FLOOR_H = 3;
+const CELL = 24, CITY_HALF = 64, BOUND = 62;
+const blockStart = i => -56 + i * CELL;
+const EYE = 1.62;
+
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const roofMat = new THREE.MeshStandardMaterial({ color: '#1b2133', roughness: 1 });
+const concreteTint = () => new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.background), 0.15 + random() * 0.55);
+
+let buildings = [], grappleTargets = [];
+const player = { pos: new THREE.Vector3(0, 0, 58), vel: new THREE.Vector3(), health: 100, grounded: true, carrying: false };
+let health = 100, dmgScore = 0, trainScore = 0, safeScore = 0;
+let fireCd = 0, rebuildT = 0, hurtCd = 0, trainCd = 0, hornT = 6, hintT = 14, hurtFlash = 0;
+const fallingQ = [], rubble = [];
+
+// Windows: one canvas of concrete with a row of windows, some lit. The lit ones
+// also go on an emissive canvas so they glow and catch the bloom at night.
+function windowTextures(w) {
+  const cw = 256, ch = 96;
+  const c1 = document.createElement('canvas'); c1.width = cw; c1.height = ch;
+  const g1 = c1.getContext('2d');
+  g1.fillStyle = '#262d42'; g1.fillRect(0, 0, cw, ch);
+  for (let i = 0; i < 420; i++) {
+    g1.fillStyle = random() < 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.06)';
+    g1.fillRect(random() * cw, random() * ch, 2, 2);
+  }
+  const c2 = document.createElement('canvas'); c2.width = cw; c2.height = ch;
+  const g2 = c2.getContext('2d');
+  g2.fillStyle = '#000'; g2.fillRect(0, 0, cw, ch);
+  for (let i = 0; i < 3; i++) {
+    const x = 18 + i * 82, y = 20, ww = 58, hh = 56;
+    g1.fillStyle = '#0b0e17'; g1.fillRect(x - 3, y - 3, ww + 6, hh + 6);
+    const lit = random() < 0.45;
+    g1.fillStyle = lit ? '#c9a45e' : '#131a2b';
+    g1.fillRect(x, y, ww, hh);
+    g1.fillStyle = 'rgba(0,0,0,0.55)';
+    g1.fillRect(x + ww / 2 - 1, y, 2, hh); g1.fillRect(x, y + hh / 2 - 1, ww, 2);
+    if (lit) { g2.fillStyle = PALETTE.yellow; g2.fillRect(x, y, ww, hh); }
+  }
+  const t1 = new THREE.CanvasTexture(c1), t2 = new THREE.CanvasTexture(c2);
+  for (const t of [t1, t2]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; }
+  t1.repeat.set(Math.max(1, Math.round(w / 4.5)), 1);
+  t2.repeat.copy(t1.repeat);
+  return [t1, t2];
+}
+
+function makeBuilding(cx, cz, w, d, floors) {
+  const [t1, t2] = windowTextures(Math.max(w, d));
+  const sideMat = new THREE.MeshStandardMaterial({
+    map: t1, emissiveMap: t2, emissive: '#ffffff', emissiveIntensity: 1.2,
+    color: concreteTint(), roughness: 0.92, metalness: 0.04,
+  });
+  const mats = [sideMat, sideMat, roofMat, roofMat, sideMat, sideMat];
+  const segments = [];
+  for (let f = 0; f < floors; f++) {
+    const mesh = new THREE.Mesh(unitBox, mats);
+    mesh.scale.set(w, FLOOR_H, d);
+    mesh.position.set(cx, FLOOR_H / 2 + f * FLOOR_H, cz);
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+    const y = FLOOR_H / 2 + f * FLOOR_H;
+    segments.push({ mesh, y, homeY: y, alive: true, state: 'intact', fallVy: 0, targetY: 0, t: 0 });
+    grappleTargets.push(mesh);
+  }
+  buildings.push({ cx, cz, w, d, h: FLOOR_H, floors, segments, sideMat, textures: [t1, t2] });
+}
+
+function genCity() {
+  for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
+    if (i === 2) continue;                        // the central avenue: spawn to tower
+    if (i === 0 && j === 0) continue;             // the extraction plaza
+    const x0 = blockStart(i), z0 = blockStart(j);
+    if (random() < 0.55) {
+      const w = 8 + random() * 5, d = 8 + random() * 5;
+      makeBuilding(x0 + 8 + (random() - 0.5) * 2, z0 + 8 + (random() - 0.5) * 2, w, d, 3 + Math.floor(random() * 8));
+    } else {
+      for (const half of [0, 1]) {
+        const w = 4.6 + random() * 1.8, d = 8 + random() * 5;
+        makeBuilding(x0 + 3.6 + half * 8.8 + (random() - 0.5) * 0.8, z0 + 8 + (random() - 0.5) * 2, w, d, 3 + Math.floor(random() * 9));
+      }
+    }
+  }
+  makeBuilding(0, 0, 12, 12, 15);                  // the tower: 45 m, safe on top
+}
+
+// --- debris -------------------------------------------------------------------
+const debrisPool = [];
+function buildDebris() {
+  const mats = ['#3a4157', '#2c3348', '#454c66'].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
+  for (let i = 0; i < 140; i++) {
+    const mesh = new THREE.Mesh(unitBox, mats[i % 3]);
+    mesh.visible = false;
+    mesh.castShadow = false;
+    scene.add(mesh);
+    debrisPool.push({ mesh, active: false, vel: new THREE.Vector3(), ang: new THREE.Vector3(), life: 0, maxLife: 1, base: 0.4 });
+  }
+}
+function debrisBurst(pos, n, spread = 2) {
+  for (let i = 0; i < n; i++) {
+    const d = debrisPool.find(x => !x.active);
+    if (!d) return;
+    d.active = true;
+    d.life = d.maxLife = 1.1 + random() * 0.9;
+    d.base = 0.25 + random() * 0.5;
+    d.mesh.visible = true;
+    d.mesh.scale.setScalar(d.base);
+    d.mesh.position.set(pos.x + (random() - 0.5) * spread, pos.y + (random() - 0.5) * spread, pos.z + (random() - 0.5) * spread);
+    d.vel.set((random() - 0.5) * 10, 3 + random() * 9, (random() - 0.5) * 10);
+    d.ang.set((random() - 0.5) * 9, (random() - 0.5) * 9, (random() - 0.5) * 9);
+  }
+}
+function updateDebris(dt) {
+  for (const d of debrisPool) {
+    if (!d.active) continue;
+    d.vel.y -= 22 * dt;
+    d.mesh.position.addScaledVector(d.vel, dt);
+    d.mesh.rotation.x += d.ang.x * dt;
+    d.mesh.rotation.y += d.ang.y * dt;
+    d.mesh.rotation.z += d.ang.z * dt;
+    if (d.mesh.position.y < d.base / 2 && d.vel.y < 0) {
+      d.mesh.position.y = d.base / 2;
+      d.vel.y *= -0.35; d.vel.x *= 0.72; d.vel.z *= 0.72;
+      if (Math.abs(d.vel.y) < 1) d.vel.y = 0;
+    }
+    d.life -= dt;
+    if (d.life < 0.4) d.mesh.scale.setScalar(d.base * Math.max(0.01, d.life / 0.4));
+    if (d.life <= 0) { d.active = false; d.mesh.visible = false; }
+  }
+}
+
+// --- explosion flashes ---------------------------------------------------------
+const flashPool = [];
+function buildFlashes() {
+  for (let i = 0; i < 6; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: '#ffcf8a', transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    flashPool.push({ mesh, mat, t: 0, radius: 1, active: false });
+  }
+}
+function flashAt(pos, radius) {
+  const f = flashPool.find(x => !x.active) ?? flashPool[0];
+  f.active = true; f.t = 0.24; f.radius = radius;
+  f.mesh.visible = true;
+  f.mesh.position.copy(pos);
+}
+function updateFlashes(dt) {
+  for (const f of flashPool) {
+    if (!f.active) continue;
+    f.t -= dt;
+    const k = Math.max(0, f.t / 0.24);
+    f.mesh.scale.setScalar(f.radius * (0.45 + (1 - k) * 1.05));
+    f.mat.opacity = 0.9 * k;
+    if (f.t <= 0) { f.active = false; f.mesh.visible = false; }
+  }
+  flashLight.intensity = Math.max(0, flashLight.intensity - 950 * dt);
+}// --- destruction ----------------------------------------------------------------
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+let thudCd = 0;
+
+function sphereBoxDistSq(point, b, s) {
+  const hx = b.w / 2, hy = b.h / 2, hz = b.d / 2;
+  const dx = Math.max(Math.abs(point.x - b.cx) - hx, 0);
+  const dy = Math.max(Math.abs(point.y - s.y) - hy, 0);
+  const dz = Math.max(Math.abs(point.z - b.cz) - hz, 0);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function destroySegment(b, s, mul) {
+  s.alive = false;
+  s.state = 'destroyed';
+  s.mesh.visible = false;
+  rubble.push({ b, s });
+  _v1.set(b.cx, s.y, b.cz);
+  debrisBurst(_v1, 6, Math.max(b.w, b.d) * 0.7);
+  dmgScore += 2500 * mul;
+  let order = 0;
+  for (const up of b.segments) {
+    if (up.alive && up.state === 'intact' && up.y > s.y + 0.1) {
+      fallingQ.push({ b, s: up, t: 0.04 + order++ * 0.07 });
+    }
+  }
+}
+
+function explode(point, radius, mul = 1) {
+  flashAt(point, radius);
+  flashLight.position.copy(point);
+  flashLight.intensity = 240 + radius * 20;
+  shake = Math.min(1, shake + 0.45 + radius * 0.03);
+  noise(0.55, 0.5, 480);
+  sound(72, 0.4, 'sine', 30, 0.5);
+  let destroyed = 0;
+  for (const b of buildings) {
+    if (Math.abs(b.cx - point.x) > radius + b.w || Math.abs(b.cz - point.z) > radius + b.d) continue;
+    for (const s of b.segments) {
+      if (!s.alive || s.state !== 'intact') continue;
+      if (sphereBoxDistSq(point, b, s) < radius * radius) { destroySegment(b, s, mul); destroyed++; }
+    }
+  }
+  const d = point.distanceTo(_v3.copy(player.pos).setY(player.pos.y + EYE));
+  if (d < radius + 3) hurt(55 * (1 - d / (radius + 3)), point);
+  if (destroyed) sound(140, 0.25, 'square', 50, 0.12);
+}
+
+function updateCollapse(dt) {
+  thudCd -= dt;
+  for (let i = fallingQ.length - 1; i >= 0; i--) {
+    const q = fallingQ[i];
+    q.t -= dt;
+    if (q.t > 0) continue;
+    fallingQ.splice(i, 1);
+    const s = q.s;
+    if (s.state !== 'intact' || !s.alive) continue;
+    let support = 0;
+    const bottom = s.y - q.b.h / 2;
+    for (const o of q.b.segments) {
+      if (o !== s && o.alive && o.state === 'intact' && o.y + q.b.h / 2 <= bottom + 0.01) support = Math.max(support, o.y + q.b.h / 2);
+    }
+    s.state = 'falling';
+    s.fallVy = 0;
+    s.targetY = support;
+  }
+  for (const b of buildings) {
+    for (const s of b.segments) {
+      if (s.state !== 'falling') continue;
+      s.fallVy -= 26 * dt;
+      s.y += s.fallVy * dt;
+      s.mesh.position.y = s.y;
+      if (s.y - b.h / 2 <= s.targetY + 0.02) {
+        s.alive = false;
+        s.state = 'destroyed';
+        s.mesh.visible = false;
+        rubble.push({ b, s });
+        _v1.set(b.cx, s.targetY + 0.6, b.cz);
+        debrisBurst(_v1, 4, Math.max(b.w, b.d) * 0.8);
+        if (thudCd <= 0) { thudCd = 0.09; noise(0.18, 0.22, 300); }
+      }
+    }
+  }
+}
+
+// Rebuild: hold X and nearby destroyed floors pop back into place.
+function updateRebuild(dt) {
+  rebuildT -= dt;
+  if (isHeld('rebuild') && rebuildT <= 0 && rubble.length) {
+    rebuildT = 0.32;
+    const candidates = [];
+    for (const r of rubble) {
+      if (r.s.state === 'destroyed' && Math.hypot(r.b.cx - player.pos.x, r.b.cz - player.pos.z) < 40) candidates.push(r);
+    }
+    if (candidates.length) {
+      const r = candidates[Math.floor(random() * candidates.length)];
+      rubble.splice(rubble.indexOf(r), 1);
+      r.s.state = 'restoring';
+      r.s.t = 0;
+      r.s.y = r.s.homeY;
+      r.s.mesh.visible = true;
+      r.s.mesh.scale.y = 0.02;
+      sound(280 + random() * 240, 0.09, 'triangle', 720, 0.06);
+    }
+  }
+  for (const b of buildings) {
+    for (const s of b.segments) {
+      if (s.state !== 'restoring') continue;
+      s.t += dt / 0.4;
+      const k = Math.min(1, s.t);
+      const e = 1 - Math.pow(1 - k, 3);
+      s.mesh.scale.y = b.h * Math.max(0.02, e);
+      s.mesh.position.y = (s.y - b.h / 2) + (b.h * e) / 2;
+      if (k >= 1) {
+        s.state = 'intact';
+        s.alive = true;
+        s.mesh.scale.y = b.h;
+        s.mesh.position.y = s.y;
+      }
+    }
+  }
+}
+
+// --- rockets -------------------------------------------------------------------
+const rockets = [];
+function buildRockets() {
+  const bodyMat = new THREE.MeshStandardMaterial({ color: '#d8dce6', roughness: 0.4, metalness: 0.5 });
+  const noseMat = new THREE.MeshStandardMaterial({ color: PALETTE.orange, emissive: PALETTE.orange, emissiveIntensity: 0.9 });
+  for (let i = 0; i < 10; i++) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.5, 8), bodyMat);
+    body.rotation.x = Math.PI / 2;
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.22, 8), noseMat);
+    nose.rotation.x = Math.PI / 2;
+    nose.position.z = 0.36;
+    g.add(body, nose);
+    g.visible = false;
+    scene.add(g);
+    rockets.push({ mesh: g, active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0 });
+  }
+}
+
+function fireRocket() {
+  const r = rockets.find(x => !x.active);
+  if (!r) return;
+  camera.getWorldDirection(_v1);
+  r.active = true;
+  r.life = 4;
+  r.pos.copy(camera.position).addScaledVector(_v1, 0.9);
+  r.vel.copy(_v1).multiplyScalar(42);
+  r.mesh.visible = true;
+  r.mesh.position.copy(r.pos);
+  fireCd = 0.5;
+  shake = Math.max(shake, 0.12);
+  pitch += 0.012;
+  sound(880, 0.12, 'square', 220, 0.12);
+  noise(0.12, 0.14, 3200);
+}
+
+function killRocket(r) {
+  r.active = false;
+  r.mesh.visible = false;
+}
+
+function updateRockets(dt) {
+  for (const r of rockets) {
+    if (!r.active) continue;
+    r.life -= dt;
+    r.vel.y -= 4 * dt;
+    r.pos.addScaledVector(r.vel, dt);
+    r.mesh.position.copy(r.pos);
+    _v1.copy(r.pos).add(r.vel);
+    r.mesh.lookAt(_v1);
+    let boom = r.pos.y <= 0.18;
+    if (!boom && (Math.abs(r.pos.x) > 85 || Math.abs(r.pos.z) > 85 || r.pos.y > 95 || r.life <= 0)) { killRocket(r); continue; }
+    if (!boom) {
+      for (const b of buildings) {
+        if (Math.abs(b.cx - r.pos.x) > b.w / 2 + 1 || Math.abs(b.cz - r.pos.z) > b.d / 2 + 1) continue;
+        for (const s of b.segments) {
+          if (!s.alive || s.state !== 'intact') continue;
+          if (sphereBoxDistSq(r.pos, b, s) < 0.0625) { boom = true; break; }
+        }
+        if (boom) break;
+      }
+    }
+    let carHit = false;
+    if (!boom) {
+      for (const car of train.cars) {
+        if (!car.alive) continue;
+        if (Math.abs(r.pos.x - (train.x + car.off)) < 2.8 && Math.abs(r.pos.y - 1.5) < 1.7 && Math.abs(r.pos.z - train.z) < 1.7) {
+          wreckCar(car);
+          carHit = true;
+          break;
+        }
+      }
+    }
+    if (carHit) { killRocket(r); continue; }
+    if (boom) { explode(r.pos, 4.2); killRocket(r); }
+  }
+}
+
+// --- demolition charges ----------------------------------------------------------
+const charges = [];
+function buildCharges() {
+  for (let i = 0; i < 3; i++) {
+    const mat = new THREE.MeshStandardMaterial({ color: '#7a1f1f', emissive: PALETTE.red, emissiveIntensity: 0.3 });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 0.35), mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    charges.push({ mesh, mat, active: false, timer: 0, pos: new THREE.Vector3(), lastBeep: 4 });
+  }
+}
+
+const _ray = new THREE.Raycaster();
+const CENTER = new THREE.Vector2(0, 0);
+
+function plantCharge() {
+  _ray.setFromCamera(CENTER, camera);
+  _ray.far = 30;
+  const targets = [groundMesh, ...grappleTargets.filter(m => m.visible)];
+  const hits = _ray.intersectObjects(targets, false);
+  const hit = hits[0];
+  if (!hit) return;
+  let c = charges.find(x => !x.active);
+  if (!c) c = charges.reduce((a, b) => (a.timer < b.timer ? a : b));
+  c.active = true;
+  c.timer = 3;
+  c.lastBeep = 4;
+  c.pos.copy(hit.point);
+  if (hit.face) c.pos.addScaledVector(hit.face.normal, 0.3);
+  c.mesh.visible = true;
+  c.mesh.position.copy(c.pos);
+  sound(1400, 0.06, 'square', 1400, 0.08);
+}
+
+function updateCharges(dt) {
+  for (const c of charges) {
+    if (!c.active) continue;
+    c.timer -= dt;
+    c.mat.emissiveIntensity = Math.floor(c.timer * 5) % 2 ? 2.2 : 0.2;
+    if (Math.ceil(c.timer) !== c.lastBeep && c.timer > 0) {
+      c.lastBeep = Math.ceil(c.timer);
+      sound(1250, 0.05, 'square', 950, 0.07);
+    }
+    if (c.timer <= 0) {
+      c.active = false;
+      c.mesh.visible = false;
+      c.mat.emissiveIntensity = 0.3;
+      explode(c.pos, 7, 2);
+    }
+  }
+}// --- the money train -------------------------------------------------------------
+const train = { x: -75, speed: 12, z: -12, cars: [], group: null, leaving: false, respawnT: 0 };
+
+function buildTrain() {
+  const railMat = new THREE.MeshStandardMaterial({ color: '#5c6577', roughness: 0.35, metalness: 0.8 });
+  for (const dz of [-0.8, 0.8]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(156, 0.14, 0.18), railMat);
+    rail.position.set(0, 0.07, train.z + dz);
+    scene.add(rail);
+  }
+  const tieMat = new THREE.MeshStandardMaterial({ color: '#20263a', roughness: 1 });
+  const ties = new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 0.1, 2.6), tieMat, 74);
+  const m4 = new THREE.Matrix4();
+  for (let i = 0; i < 74; i++) { m4.setPosition(-73 + i * 2, 0.05, train.z); ties.setMatrixAt(i, m4); }
+  ties.instanceMatrix.needsUpdate = true;
+  scene.add(ties);
+
+  const bodyMat = new THREE.MeshStandardMaterial({ color: '#1f3a2f', roughness: 0.55, metalness: 0.3 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: PALETTE.yellow, emissive: PALETTE.yellow, emissiveIntensity: 0.35 });
+  const headMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fff8e0', emissiveIntensity: 1.6 });
+
+  train.group = new THREE.Group();
+  const loco = new THREE.Group();
+  const lbody = new THREE.Mesh(new THREE.BoxGeometry(5.5, 2.6, 2.8), bodyMat);
+  lbody.position.y = 1.6; lbody.castShadow = true;
+  const lcab = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.1, 2.4), bodyMat);
+  lcab.position.set(-1.2, 3.4, 0); lcab.castShadow = true;
+  const lstripe = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.3, 2.9), accentMat);
+  lstripe.position.y = 2.2;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.4, 1.6), headMat);
+  head.position.set(2.8, 1.4, 0);
+  loco.add(lbody, lcab, lstripe, head);
+  train.group.add(loco);
+  train.cars.push({ mesh: loco, off: 0, alive: true });
+
+  for (let i = 0; i < 3; i++) {
+    const car = new THREE.Group();
+    const cbody = new THREE.Mesh(new THREE.BoxGeometry(4.8, 2.3, 2.6), bodyMat);
+    cbody.position.y = 1.45; cbody.castShadow = true;
+    const cstripe = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.26, 2.7), accentMat);
+    cstripe.position.y = 2.1;
+    car.add(cbody, cstripe);
+    car.position.set(-6 - i * 5.4, 0, 0);
+    train.group.add(car);
+    train.cars.push({ mesh: car, off: -6 - i * 5.4, alive: true });
+  }
+  train.group.position.set(train.x, 0, train.z);
+  scene.add(train.group);
+}
+
+function wreckCar(car) {
+  if (!car.alive) return;
+  car.alive = false;
+  car.mesh.visible = false;
+  trainScore += 85000;
+  _v1.set(train.x + car.off, 1.5, train.z);
+  explode(_v1, 4.5);
+  if (train.cars.every(c => !c.alive)) {
+    train.leaving = true;
+    train.respawnT = -1;               // leaves the map, then comes back whole
+    sound(220, 0.4, 'sawtooth', 110, 0.1);
+  }
+}
+
+function updateTrain(dt) {
+  if (train.respawnT > 0) {
+    train.respawnT -= dt;
+    train.group.visible = false;
+    if (train.respawnT <= 0) {
+      for (const car of train.cars) { car.alive = true; car.mesh.visible = true; }
+      train.leaving = false;
+      train.x = -78;
+      train.group.visible = true;
+      sound(520, 0.15, 'triangle', 780, 0.08);
+    }
+    return;
+  }
+  train.x += train.speed * (train.leaving ? 2.6 : 1) * dt;
+  if (train.x > 80) {
+    if (train.leaving) { train.respawnT = 12; return; }
+    train.x = -80;
+  }
+  train.group.position.x = train.x;
+
+  hornT -= dt;
+  if (hornT <= 0) {
+    hornT = 7 + random() * 5;
+    if (Math.abs(train.x) < 55) {
+      sound(196, 0.6, 'sawtooth', 147, 0.07);
+      sound(247, 0.6, 'sawtooth', 185, 0.05);
+    }
+  }
+
+  trainCd -= dt;
+  if (trainCd <= 0) {
+    for (const car of train.cars) {
+      if (!car.alive) continue;
+      const cx = train.x + car.off;
+      if (Math.abs(player.pos.x - cx) < 2.9 && Math.abs(player.pos.z - train.z) < 1.9 && player.pos.y < 2.9) {
+        trainCd = 1.2;
+        hurt(35, _v1.set(cx, 1.5, train.z));
+        break;
+      }
+    }
+  }
+}
+
+// --- the heist: safe, beacon, extraction ------------------------------------------
+let safeMesh, safeBeacon, towerAntennaLight, extractionRing, extractionDisc, carryView;
+const extraction = new THREE.Vector3(-48, 0, -48);
+const TOWER_TOP = 45;
+
+function buildHeistProps() {
+  safeMesh = new THREE.Group();
+  const goldMat = new THREE.MeshStandardMaterial({ color: '#8a6d1f', emissive: PALETTE.yellow, emissiveIntensity: 0.4, roughness: 0.35, metalness: 0.7 });
+  const bandMat = new THREE.MeshStandardMaterial({ color: '#2a2a30', roughness: 0.6, metalness: 0.4 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.25, 1.1), goldMat);
+  body.castShadow = true;
+  const band1 = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.16, 1.16), bandMat);
+  band1.position.y = 0.3;
+  const band2 = band1.clone();
+  band2.position.y = -0.3;
+  const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.1, 12), bandMat);
+  dial.rotation.x = Math.PI / 2;
+  dial.position.set(0, 0, 0.58);
+  safeMesh.add(body, band1, band2, dial);
+  safeMesh.position.set(0, TOWER_TOP + 0.63, 0);
+  scene.add(safeMesh);
+
+  const beaconMat = new THREE.MeshBasicMaterial({ color: PALETTE.red, transparent: true, opacity: 0.35, depthWrite: false });
+  safeBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 90, 6), beaconMat);
+  safeBeacon.position.set(5.2, TOWER_TOP + 45, 5.2);
+  scene.add(safeBeacon);
+
+  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 7, 6), bandMat);
+  antenna.position.set(-4.5, TOWER_TOP + 3.5, -4.5);
+  scene.add(antenna);
+  towerAntennaLight = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), new THREE.MeshBasicMaterial({ color: PALETTE.red }));
+  towerAntennaLight.position.set(-4.5, TOWER_TOP + 7.1, -4.5);
+  scene.add(towerAntennaLight);
+
+  extractionRing = new THREE.Mesh(new THREE.RingGeometry(3.4, 4.1, 40), new THREE.MeshBasicMaterial({ color: PALETTE.green, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+  extractionRing.rotation.x = -Math.PI / 2;
+  extractionRing.position.set(extraction.x, 0.06, extraction.z);
+  scene.add(extractionRing);
+  extractionDisc = new THREE.Mesh(new THREE.CircleGeometry(3.4, 40), new THREE.MeshBasicMaterial({ color: PALETTE.green, transparent: true, opacity: 0.12, depthWrite: false }));
+  extractionDisc.rotation.x = -Math.PI / 2;
+  extractionDisc.position.set(extraction.x, 0.05, extraction.z);
+  scene.add(extractionDisc);
+  const gBeacon = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 34, 6), new THREE.MeshBasicMaterial({ color: PALETTE.green, transparent: true, opacity: 0.3, depthWrite: false }));
+  gBeacon.position.set(extraction.x, 17, extraction.z);
+  scene.add(gBeacon);
+
+  carryView = safeMesh.clone(true);
+  carryView.scale.setScalar(0.3);
+  carryView.position.set(0.42, -0.36, -0.9);
+  carryView.rotation.set(0.12, -0.5, 0.06);
+  carryView.visible = false;
+  camera.add(carryView);
+}
+
+// --- grapple ------------------------------------------------------------------------
+let grappling = false, grappleCd = 0;
+const anchor = new THREE.Vector3();
+let lineGeo, lineMesh;
+
+function buildGrappleLine() {
+  lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  lineMesh = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: PALETTE.cyan, transparent: true, opacity: 0.85 }));
+  lineMesh.visible = false;
+  lineMesh.frustumCulled = false;
+  scene.add(lineMesh);
+}
+
+function eyePos(out) { return out.copy(player.pos).setY(player.pos.y + EYE); }
+
+// --- player -------------------------------------------------------------------------
+function updatePlayer(dt) {
+  yaw += (isHeld('lookRight') - isHeld('lookLeft')) * 2.4 * dt;
+  pitch = THREE.MathUtils.clamp(pitch + (isHeld('lookUp') - isHeld('lookDown')) * 1.9 * dt, -1.45, 1.45);
+
+  const f = (isHeld('up') ? 1 : 0) - (isHeld('down') ? 1 : 0);
+  const st = (isHeld('right') ? 1 : 0) - (isHeld('left') ? 1 : 0);
+  const sin = Math.sin(yaw), cos = Math.cos(yaw);
+  _v1.set(-sin * f + cos * st, 0, -cos * f - sin * st);
+  if (_v1.lengthSq() > 0) _v1.normalize();
+  const speed = player.carrying ? 4.3 : (isHeld('sprint') ? 9 : 6);
+  const accel = player.grounded ? 13 : 3.2;
+  player.vel.x = THREE.MathUtils.damp(player.vel.x, _v1.x * speed, accel, dt);
+  player.vel.z = THREE.MathUtils.damp(player.vel.z, _v1.z * speed, accel, dt);
+  player.vel.y -= 20 * dt;
+
+  const nearSafe = !player.carrying && safeMesh.visible &&
+    Math.hypot(safeMesh.position.x - player.pos.x, safeMesh.position.z - player.pos.z) < 3.2 &&
+    Math.abs(safeMesh.position.y - player.pos.y - EYE) < 3;
+
+  // Grapple: hold Alt or right mouse to hook what you aim at, 0 to winch up fast.
+  const want = isHeld('grapple') || mouseDown(2);
+  grappleCd -= dt;
+  if (want && !grappling && grappleCd <= 0) {
+    grappleCd = 0.15;
+    _ray.setFromCamera(CENTER, camera);
+    _ray.far = 45;
+    const hits = _ray.intersectObjects(grappleTargets, false);
+    const hit = hits.find(h => h.object.visible);
+    if (hit) {
+      grappling = true;
+      anchor.copy(hit.point);
+      sound(520, 0.09, 'triangle', 950, 0.1);
+    }
+  } else if (!want && grappling) {
+    grappling = false;
+    player.vel.y += 2.5;
+    sound(320, 0.06, 'triangle', 160, 0.05);
+  }
+  if (grappling) {
+    _v2.copy(anchor).sub(eyePos(_v3));
+    const dist = _v2.length();
+    if (dist < 2.6) {
+      grappling = false;
+      player.vel.y += 3.5;
+    } else {
+      _v2.normalize();
+      player.vel.addScaledVector(_v2, (isHeld('winch') ? 44 : 25) * dt);
+      player.vel.multiplyScalar(Math.max(0, 1 - 1.15 * dt));
+      if (player.vel.length() > 30) player.vel.setLength(30);
+    }
+  }
+
+  if (wasPressed('action') && player.grounded && !grappling) {
+    player.vel.y = 7.6;
+    player.grounded = false;
+    sound(300, 0.06, 'triangle', 520, 0.05);
+  }
+
+  player.pos.addScaledVector(player.vel, dt);
+  player.pos.x = THREE.MathUtils.clamp(player.pos.x, -BOUND, BOUND);
+  player.pos.z = THREE.MathUtils.clamp(player.pos.z, -BOUND, BOUND);
+
+  // Solid floors: push the player out along the shallowest axis.
+  player.grounded = false;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const b of buildings) {
+      if (Math.abs(b.cx - player.pos.x) > b.w / 2 + 2 || Math.abs(b.cz - player.pos.z) > b.d / 2 + 2) continue;
+      if (player.pos.y > b.floors * b.h + 1) continue;
+      for (const s of b.segments) {
+        if (!s.alive || s.state !== 'intact') continue;
+        const hx = b.w / 2 + 0.35, hy = b.h / 2 + 0.9, hz = b.d / 2 + 0.35;
+        const dx = hx - Math.abs(player.pos.x - b.cx);
+        const dy = hy - Math.abs(player.pos.y + 0.9 - s.y);
+        const dz = hz - Math.abs(player.pos.z - b.cz);
+        if (dx <= 0 || dy <= 0 || dz <= 0) continue;
+        if (dx < dy && dx < dz) {
+          player.pos.x += (player.pos.x >= b.cx ? 1 : -1) * dx;
+          player.vel.x = 0;
+        } else if (dy < dz) {
+          if (player.pos.y + 0.9 > s.y) {
+            player.pos.y += dy;
+            if (player.vel.y < 0) {
+              if (player.vel.y < -16) hurt((-player.vel.y - 16) * 3.5, null);
+              player.vel.y = 0;
+              player.grounded = true;
+            }
+          } else {
+            player.pos.y -= dy;
+            player.vel.y = Math.min(player.vel.y, 0);
+          }
+        } else {
+          player.pos.z += (player.pos.z >= b.cz ? 1 : -1) * dz;
+          player.vel.z = 0;
+        }
+      }
+    }
+  }
+
+  if (player.pos.y < 0) {
+    player.pos.y = 0;
+    if (player.vel.y < -16) hurt((-player.vel.y - 16) * 3.5, null);
+    player.vel.y = 0;
+    player.grounded = true;
+  }
+
+  // Rockets: E or click, unless E means "grab the safe" right now.
+  fireCd -= dt;
+  if ((isHeld('fire') || mouseDown(0)) && fireCd <= 0 && !nearSafe) fireRocket();
+
+  if (wasPressed('charge')) plantCharge();
+
+  if (nearSafe && wasPressed('fire')) {
+    player.carrying = true;
+    safeMesh.visible = false;
+    safeBeacon.visible = false;
+    carryView.visible = true;
+    sound(523, 0.12, 'triangle', 523, 0.12);
+    sound(659, 0.14, 'triangle', 659, 0.1);
+    sound(784, 0.24, 'triangle', 784, 0.1);
+    shake = Math.max(shake, 0.2);
+  }
+
+  if (player.carrying && Math.hypot(player.pos.x - extraction.x, player.pos.z - extraction.z) < 4.2) winHeist();
+}
+
+function hurt(dmg, from) {
+  if (state !== 'playing' || dmg <= 0) return;
+  health -= dmg;
+  hurtFlash = Math.min(0.85, hurtFlash + dmg / 60);
+  shake = Math.max(shake, Math.min(0.7, 0.25 + dmg / 120));
+  noise(0.18, 0.28, 750);
+  sound(130, 0.18, 'sine', 55, 0.25);
+  if (from) {
+    _v2.copy(player.pos).sub(from).setY(0);
+    if (_v2.lengthSq() > 0) _v2.normalize();
+    player.vel.addScaledVector(_v2, 7);
+    player.vel.y = Math.max(player.vel.y, 4.5);
+  }
+  if (health <= 0) {
+    health = 0;
+    endRound(false, { title: "YOU'RE DOWN", detail: `The city won this round — $${fmt(dmgScore + trainScore + safeScore)} earned` });
+  }
+}
+
+function winHeist() {
+  safeScore = 1281000;
+  sound(523, 0.15, 'triangle', 523, 0.14);
+  sound(659, 0.15, 'triangle', 659, 0.12);
+  sound(784, 0.3, 'triangle', 784, 0.12);
+  sound(1046, 0.5, 'triangle', 1046, 0.1);
+  endRound(true, { title: 'HEIST COMPLETE', detail: `Safe $1,281,000 · Demolition $${fmt(dmgScore)} · Train $${fmt(trainScore)}` });
+}
+
+// --- HUD ------------------------------------------------------------------------------
+const fmt = v => Math.floor(v).toLocaleString('en-US');
+let hudT = 0;
+
+function updateHUD(dt) {
+  hudT -= dt;
+  if (hudT > 0) return;
+  hudT = 0.1;
+  const total = dmgScore + trainScore + safeScore;
+  $('score').textContent = '$' + fmt(total);
+  const fill = $('health-fill');
+  fill.style.width = `${Math.max(0, health)}%`;
+  fill.style.background = health > 60 ? PALETTE.green : health > 30 ? PALETTE.yellow : PALETTE.red;
+
+  const safeEl = $('obj-safe');
+  if (player.carrying) {
+    safeEl.className = 'hot';
+    $('safe-info').textContent = 'CARRYING — reach the green beacon';
+  } else {
+    safeEl.className = '';
+    const d = Math.round(Math.hypot(safeMesh.position.x - player.pos.x, safeMesh.position.z - player.pos.z));
+    $('safe-info').textContent = `${d}m — tower roof, follow the red beacon`;
+  }
+  const gone = train.cars.filter(c => !c.alive).length;
+  $('train-info').textContent = train.respawnT > 0 ? 'wrecked — another coming…' : `${train.cars.length - gone} cars left · $85K each`;
+
+  let prompt = '';
+  if (!player.carrying) {
+    const d = Math.hypot(safeMesh.position.x - player.pos.x, safeMesh.position.z - player.pos.z);
+    if (d < 3.2 && Math.abs(safeMesh.position.y - player.pos.y - EYE) < 3) prompt = 'E — GRAB THE SAFE';
+  } else if (Math.hypot(player.pos.x - extraction.x, player.pos.z - extraction.z) < 18) {
+    prompt = 'GET INTO THE GREEN ZONE';
+  }
+  $('prompt').textContent = prompt;
+
+  hintT -= 0.1;
+  $('hint').textContent = hintT > 0 ? 'WASD move · CLICK/E rocket · HOLD ALT grapple · 0 winch · K charge · HOLD X rebuild' : '';
+}// --- build / reset -------------------------------------------------------------------
+let groundMesh;
+
+function build() {
+  groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: '#151a29', roughness: 1 }));
+  groundMesh.rotation.x = -Math.PI / 2;
+  groundMesh.receiveShadow = true;
+  scene.add(groundMesh);
+
+  const grid = new THREE.GridHelper(168, 42, PALETTE.muted, PALETTE.muted);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.22;
+  grid.position.y = 0.02;
+  scene.add(grid);
+
+  const starGeo = new THREE.BufferGeometry();
+  const starPos = new Float32Array(360 * 3);
+  for (let i = 0; i < 360; i++) {
+    starPos[i * 3] = (random() - 0.5) * 380;
+    starPos[i * 3 + 1] = 45 + random() * 130;
+    starPos[i * 3 + 2] = (random() - 0.5) * 380;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: '#cdd6ff', size: 2.2, sizeAttenuation: true, transparent: true, opacity: 0.9, fog: false })));
+
+  genCity();
+  buildDebris();
+  buildFlashes();
+  buildRockets();
+  buildCharges();
+  buildTrain();
+  buildHeistProps();
+  buildGrappleLine();
+  scene.add(camera);
+}
+
+function reset() {
+  for (const b of buildings) {
+    for (const s of b.segments) {
+      s.alive = true; s.state = 'intact'; s.fallVy = 0; s.t = 0;
+      s.y = s.homeY;
+      s.mesh.visible = true;
+      s.mesh.scale.set(b.w, b.h, b.d);
+      s.mesh.position.y = s.y;
+    }
+  }
+  fallingQ.length = 0;
+  rubble.length = 0;
+  for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
+  for (const f of flashPool) { f.active = false; f.mesh.visible = false; }
+  for (const r of rockets) killRocket(r);
+  for (const c of charges) { c.active = false; c.mesh.visible = false; c.mat.emissiveIntensity = 0.3; }
+  player.pos.set(0, 0, 58);
+  player.vel.set(0, 0, 0);
+  player.carrying = false;
+  yaw = 0; pitch = -0.05;
+  camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  camera.position.set(0, EYE, 58);
+  health = 100;
+  dmgScore = trainScore = safeScore = 0;
+  fireCd = 0; rebuildT = 0; trainCd = 0; hornT = 6; hintT = 14; hurtFlash = 0;
+  grappling = false;
+  grappleCd = 0;
+  train.x = -78; train.leaving = false; train.respawnT = 0;
+  for (const car of train.cars) { car.alive = true; car.mesh.visible = true; }
+  train.group.position.set(train.x, 0, train.z);
+  train.group.visible = true;
+  safeMesh.visible = true;
+  safeBeacon.visible = true;
+  carryView.visible = false;
+  lineMesh.visible = false;
+  sun.position.set(40, 70, 25);
+  sun.target.position.set(0, 0, 0);
+}
+
+function update(dt) {
+  updatePlayer(dt);
+  updateRockets(dt);
+  updateCharges(dt);
+  updateCollapse(dt);
+  updateRebuild(dt);
+  updateTrain(dt);
+  sun.position.set(player.pos.x + 40, 70, player.pos.z + 25);
+  sun.target.position.set(player.pos.x, 0, player.pos.z);
+  updateHUD(dt);
+}
+
+function draw(dt) {
+  updateDebris(dt);
+  updateFlashes(dt);
+
+  const now = performance.now();
+  if (safeMesh.visible) {
+    safeMesh.rotation.y += dt * 0.8;
+    safeMesh.position.y = TOWER_TOP + 0.63 + Math.sin(now / 400) * 0.08;
+  }
+  extractionRing.scale.setScalar(1 + Math.sin(now / 300) * 0.06);
+  extractionDisc.material.opacity = 0.1 + Math.sin(now / 300) * 0.05;
+  towerAntennaLight.material.color.set(PALETTE.red).multiplyScalar(Math.floor(now / 500) % 2 ? 1 : 0.25);
+
+  if (grappling) {
+    lineMesh.visible = true;
+    const p = lineGeo.attributes.position;
+    eyePos(_v3);
+    _v1.set(0.3, -0.3, -0.7).applyQuaternion(camera.quaternion).add(camera.position);
+    p.setXYZ(0, _v1.x, _v1.y, _v1.z);
+    p.setXYZ(1, anchor.x, anchor.y, anchor.z);
+    p.needsUpdate = true;
+  } else {
+    lineMesh.visible = false;
+  }
+
+  if (state === 'title') {
+    const t = now / 1000 * 0.08;
+    camera.position.set(Math.sin(t) * 95, 55, Math.cos(t) * 95);
+    camera.lookAt(0, 18, 0);
+  } else {
+    eyePos(camera.position);
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  }
+
+  hurtFlash = Math.max(0, hurtFlash - dt * 1.1);
+  $('hurt-flash').style.opacity = hurtFlash.toFixed(2);
+}
+
+// Bloom makes the lit windows, the safe and the beacons glow at night.
+const composer = new THREE.EffectComposer(renderer);
+composer.addPass(new THREE.RenderPass(scene, camera));
+composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.5, 0.82));
+composer.addPass(new THREE.OutputPass());
+
+function resized() {
+  composer.setSize(innerWidth, innerHeight);
+}
+
+// =============================================================================
+// FRAME, PART TWO: screens, rounds and the loop.
+// =============================================================================
+function show(next) {
+  state = next;
+  for (const id of ['title', 'paused', 'over', 'help']) $(id).classList.toggle('show', id === next || (id === 'over' && next === 'won'));
+  document.body.classList.toggle('playing', next === 'playing');
+}
+
+function startRound() {
+  reset();
+  _stepPressed.clear();
+  _stepClicks.clear();
+  show('playing');
+  lockPointer();
+  sound(440, 0.12, 'square', 880);
+}
+
+function endRound(won, { title, detail } = {}) {
+  if (state !== 'playing') return;
+  const total = dmgScore + trainScore + safeScore;
+  const isBest = total > (best ?? 0);
+  if (isBest) { best = total; saved.set('best', best); }
+  $('over-title').textContent = title ?? (won ? 'YOU WIN' : 'GAME OVER');
+  $('over-detail').textContent = detail ?? `$${fmt(total)}`;
+  $('over-best').textContent = isBest ? `New best! $${fmt(best)}` : `Best $${fmt(best ?? 0)}`;
+  show(won ? 'won' : 'over');
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+
+// The loop: keys → fixed-step simulation → draw → render. Game rules never run in draw.
+const STEP = 1 / 120, _clock = new THREE.Clock();
+let _accumulator = 0;
+
+function frame() {
+  const dt = Math.min(_clock.getDelta(), 0.1);
+
+  if (wasPressed('mute')) { _muted = !_muted; saved.set('muted', _muted); }
+  if (state === 'help') {
+    if (_pressed.size) show(_helpFrom);
+  } else if (wasPressed('help') && state !== 'playing') {
+    _helpFrom = state;
+    show('help');
+  } else if (state === 'title' || state === 'over' || state === 'won') {
+    if (wasPressed('action') || wasClicked(0)) startRound();
+  } else if (state === 'paused') {
+    if (wasPressed('pause')) { show('playing'); lockPointer(); }
+  } else if (wasPressed('pause')) {
+    show('paused');
+    if (document.pointerLockElement) document.exitPointerLock();
+  } else {
+    _accumulator += dt;
+    for (let steps = 0; _accumulator >= STEP && steps < 12 && state === 'playing'; steps++) {
+      _inStep = true;
+      update(STEP);
+      _inStep = false;
+      _stepPressed.clear();
+      _stepClicks.clear();
+      _accumulator -= STEP;
+    }
+  }
+  if (state !== 'playing') { _accumulator = 0; _stepPressed.clear(); _stepClicks.clear(); }
+  _pressed.clear();
+  _clicks.clear();
+
+  if (typeof draw === 'function') draw(dt, _accumulator / STEP);
+  shake = Math.max(0, shake - dt);
+  const shakeX = (Math.random() - 0.5) * shake * 0.6, shakeY = (Math.random() - 0.5) * shake * 0.6;
+  camera.position.x += shakeX;
+  camera.position.y += shakeY;
+  composer.render();
+  camera.position.x -= shakeX;
+  camera.position.y -= shakeY;
+}
+
+build();
+if (typeof resized === 'function') resized();
+reset();
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
