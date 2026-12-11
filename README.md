@@ -77,6 +77,8 @@ python3 -m http.server 8000
   only radial velocity, so you swing around the anchor instead of sliding to it.
 - First-person feel: head bob with footsteps, landing dip, strafe roll, sprint FOV
   kick, recoil, screen shake, hurt flash and a launcher viewmodel with muzzle light.
+- Gradient sky dome lerping day to night, per-building window flicker, a looping
+  wind-noise ambience bed, and explosions whose shake scales with distance.
 - Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
   pointer-lock mouse look with arrow-key fallback.
 - Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,
