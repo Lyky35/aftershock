@@ -1080,6 +1080,7 @@ function applyDayNight(k) {
   if (starMat) starMat.opacity = 0.9 * k;
   if (sunDisc) sunDisc.material.opacity = 0.85 * (1 - k);
   if (moonDisc) moonDisc.material.opacity = 0.8 * k;
+  if (trainLight) trainLight.material.opacity = 0.7 * k;
 }
 
 function rebuildCity() {
@@ -1265,6 +1266,7 @@ function updateCharges(dt) {
   }
 }// --- the money train -------------------------------------------------------------
 const train = { x: -75, speed: 12, z: -12, cars: [], group: null, leaving: false, respawnT: 0 };
+let trainLight = null;
 
 function buildTrain() {
   const railMat = new THREE.MeshStandardMaterial({ color: '#5c6577', roughness: 0.35, metalness: 0.8 });
@@ -1294,7 +1296,10 @@ function buildTrain() {
   lstripe.position.y = 2.2;
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.4, 1.6), headMat);
   head.position.set(2.8, 1.4, 0);
-  loco.add(lbody, lcab, lstripe, head);
+  trainLight = new THREE.Sprite(new THREE.SpriteMaterial({ map: blobTex, color: '#ffe9b0', transparent: true, opacity: 0, fog: false, depthWrite: false }));
+  trainLight.scale.setScalar(4);
+  trainLight.position.set(3.4, 1.4, 0);
+  loco.add(lbody, lcab, lstripe, head, trainLight);
   train.group.add(loco);
   train.cars.push({ mesh: loco, off: 0, alive: true });
 
