@@ -70,6 +70,13 @@ python3 -m http.server 8000
 - Buildings are stacks of destructible floor boxes with procedural canvas window
   textures (lit windows glow through bloom at night); collapse, debris, explosions and
   the grapple rope are all hand-rolled — no physics engine.
+- Custom particle engine: two pooled point clouds (additive fire/sparks, alpha
+  smoke/dust) with a point-sprite shader, shockwave rings, muzzle flash, rocket
+  smoke trails and collapse dust. Explosions shove loose debris around.
+- Spring-rope grapple: the rope reels in, constrains you to its length and damps
+  only radial velocity, so you swing around the anchor instead of sliding to it.
+- First-person feel: head bob with footsteps, landing dip, strafe roll, sprint FOV
+  kick, recoil, screen shake, hurt flash and a launcher viewmodel with muzzle light.
 - Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
   pointer-lock mouse look with arrow-key fallback.
 - Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,
