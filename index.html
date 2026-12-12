@@ -155,6 +155,10 @@ const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 40
 // Lit this way, a MeshStandardMaterial shows close to its palette colour.
 const hemi = new THREE.HemisphereLight('#8fa3cc', '#4a5468', 0.75);
 scene.add(hemi);
+// Faint uniform fill: interiors and shaded facades stay readable instead of
+// crushing to black once the sun shadow map cuts the direct light.
+const fill = new THREE.AmbientLight('#8a94aa', 0.45);
+scene.add(fill);
 const sun = new THREE.DirectionalLight('#ffd9a0', 1.6);
 sun.position.set(40, 70, 25);
 sun.castShadow = true;
@@ -334,30 +338,42 @@ function makeBuilding(cx, cz, w, d, floors) {
     ax: new Float32Array(n), az: new Float32Array(n),
     hitP: new Uint8Array(n), bnc: new Uint8Array(n),
     type: new Uint8Array(n),
-    col: new Float32Array(n * 3), lit: new Float32Array(n),
-    fall: [],
+    col: new Float32Array(n * 3), lit: new Float32Array(n), aint: new Float32Array(n),
+    fall: [], wave: [],
   };
   const base = concreteTint();
   const slab = new THREE.Color('#9096a2'), colm = new THREE.Color('#7b8290');
   const glass = new THREE.Color('#1c2c40'), litW = new THREE.Color('#d9ae66');
   const roofC = new THREE.Color('#232a3d');
-  const plateC = new THREE.Color('#767d8c'), coreC = new THREE.Color('#666d7c');
+  const plateC = new THREE.Color('#828a99'), coreC = new THREE.Color('#6e7686');
+  const beamC = new THREE.Color('#6a7280');
   const coreX0 = Math.floor(nx / 2) - 2, coreX1 = coreX0 + 3;   // 2 m service core
   const coreZ0 = Math.floor(nz / 2) - 2, coreZ1 = coreZ0 + 3;
+  // Structural grid: a support column every 4 m plus a beam ring under every
+  // floor plate, so interiors read as real framed space, not an empty shell.
+  // Walk-in entrances: 1.5 m x 2 m door openings on two facades.
+  const du = Math.min(nx - 4, Math.max(2, Math.round(nx * 0.3)));
+  const dv = Math.min(nz - 4, Math.max(2, Math.round(nz * 0.3)));
   for (let ly = 0; ly < ny; ly++) {
     const y = (ly + 0.5) * VOX;
     const band = ly % 6;                        // 0 slab, 1-3 window row, 4-5 spandrel
     const isRoof = ly === ny - 2, isPar = ly === ny - 1;
+    const isCor = ly === ny - 3;                // cornice course under the roof
     for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
       const i = (ly * nz + iz) * nx + ix;
       const per = ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1;
       const corner = per && (ix === 0 || ix === nx - 1) && (iz === 0 || iz === nz - 1);
       const core = ix >= coreX0 && ix <= coreX1 && iz >= coreZ0 && iz <= coreZ1;
+      const onGX = (ix % 8) === 4, onGZ = (iz % 8) === 4;
+      const door = ly <= 3 && ((iz === 0 && ix >= du && ix <= du + 2) ||
+                               (ix === nx - 1 && iz >= dv && iz <= dv + 2));
       let type = 0, c = base;
-      if (isPar) { if (per) { type = 5; c = slab; } }
-      else if (isRoof) { type = 4; c = roofC; }
+      if (door) { /* open lobby entrance */ }
+      else if (isPar) { if (per) { type = 5; c = slab; } }
+      else if (isRoof) { if (core) { type = 8; c = coreC; b.aint[i] = 1; } else { type = 4; c = roofC; } }
       else if (per) {
-        if (corner) { type = 6; c = colm; }
+        if (isCor) { type = 11; c = slab; }     // cornice course, proud of the facade
+        else if (corner) { type = 6; c = colm; }
         else if (band === 0) { type = 3; c = slab; }
         else if (band >= 1 && band <= 3) {
           // 1 m glass with a 0.5 m pier between, lit units hashed per window
@@ -368,10 +384,12 @@ function makeBuilding(cx, cz, w, d, floors) {
             else c = glass;
           } else { type = 1; c = base; }
         } else { type = 1; c = base; }
-      } else if (core) { type = 8; c = coreC; b.lit[i] = 0.14; }
-      else if (band === 0) { type = 7; c = plateC; b.lit[i] = 0.14; }  // faint interior light
+      } else if (core) { type = 8; c = coreC; b.aint[i] = 1; }
+      else if (onGX && onGZ) { type = 9; c = colm; b.aint[i] = 1; }   // support column
+      else if (band === 5 && (onGX || onGZ)) { type = 10; c = beamC; b.aint[i] = 1; }
+      else if (band === 0) { type = 7; c = plateC; b.aint[i] = 1; }   // floor plate
       if (type) {
-        const j = 0.9 + random() * 0.2;
+        const j = 0.94 + random() * 0.12;
         b.col[i * 3] = c.r * j; b.col[i * 3 + 1] = c.g * j; b.col[i * 3 + 2] = c.b * j;
       } else b.state[i] = ST_EMPTY;
       b.type[i] = type;
@@ -400,6 +418,7 @@ function voxWrite(b, i) {
   if (b.type[i] === 1 || b.type[i] === 6) rel = 0.06;              // wall / corner proud
   else if (b.type[i] === 2) rel = -0.05;                           // glass recessed in the facade
   else if (b.type[i] === 3) rel = -0.03;                           // slab band recessed
+  else if (b.type[i] === 11) rel = 0.12;                           // cornice course proud
   const ox = ix === 0 ? -rel : ix === b.nx - 1 ? rel : 0;
   const oz = iz === 0 ? -rel : iz === b.nz - 1 ? rel : 0;
   _vp.set(b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX + ox, b.y[i],
@@ -426,17 +445,18 @@ const voxMat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05 
 voxMat.onBeforeCompile = sh => {
   sh.uniforms.uWin = winUniform;
   sh.vertexShader = sh.vertexShader
-    .replace('#include <common>', '#include <common>\nattribute float aLit;\nvarying float vLit;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;');
+    .replace('#include <common>', '#include <common>\nattribute float aLit;\nattribute float aInt;\nvarying float vLit;\nvarying float vInt;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;\nvInt = aInt;');
   sh.fragmentShader = sh.fragmentShader
-    .replace('#include <common>', '#include <common>\nuniform float uWin;\nvarying float vLit;')
-    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * (uWin * vec3(1.0, 0.72, 0.32) + vec3(0.09, 0.10, 0.12));');
+    .replace('#include <common>', '#include <common>\nuniform float uWin;\nvarying float vLit;\nvarying float vInt;')
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * uWin * vec3(1.0, 0.72, 0.32) + vInt * vec3(0.35, 0.37, 0.42);');
 };
 
 function buildVoxMesh() {
   for (const b of buildings) {
     const geo = unitBox.clone();
     geo.setAttribute('aLit', new THREE.InstancedBufferAttribute(b.lit, 1));
+    geo.setAttribute('aInt', new THREE.InstancedBufferAttribute(b.aint, 1));
     b.mesh = new THREE.InstancedMesh(geo, voxMat, b.state.length);
     b.mesh.castShadow = b.mesh.receiveShadow = true;
     b.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -464,7 +484,7 @@ function resetVoxels() {
     b.y.set(b.home);
     b.vy.fill(0); b.vx.fill(0); b.vz.fill(0); b.rx.fill(0); b.rz.fill(0);
     b.hitP.fill(0); b.bnc.fill(0); b.delay.fill(0); b.jx.fill(0); b.jz.fill(0);
-    b.fall.length = 0;
+    b.fall.length = 0; b.wave.length = 0;
     for (let i = 0; i < b.state.length; i++) voxWrite(b, i);
     b.mesh.instanceMatrix.needsUpdate = true;
     voxBounds(b);
@@ -880,7 +900,7 @@ let thudCd = 0;
 // above the gap starts falling as a group that crumples into rubble.
 // Interior plates and the core hang off the structure, not off columns.
 function colCollapse(b, ix, iz) {
-  let support = 0, gap = -1, k = 0;
+  let gap = -1, k = 0;
   for (let ly = 0; ly < b.ny; ly++) {
     const i = (ly * b.nz + iz) * b.nx + ix;
     const st = b.state[i];
@@ -891,9 +911,9 @@ function colCollapse(b, ix, iz) {
         b.state[i] = ST_FALL;
         b.vy[i] = -0.5;
         b.delay[i] = k * 0.03;                   // the stack lets go top-down
-        b.restY[i] = support + VOX / 2 + k * 0.55;  // crumple: the stack lands as a pile
-        b.vx[i] = (random() - 0.5) * 1.4;
-        b.vz[i] = (random() - 0.5) * 1.4;
+        b.restY[i] = VOX / 2 + (k % 5) * 0.45 + random() * 0.35;  // crumple to a street-level mound
+        b.vx[i] = (random() - 0.5) * 3.4;
+        b.vz[i] = (random() - 0.5) * 3.4;
         b.jx[i] = b.jz[i] = 0;
         b.rx[i] = b.rz[i] = 0;
         b.hitP[i] = 0; b.bnc[i] = 0;
@@ -904,8 +924,65 @@ function colCollapse(b, ix, iz) {
       }
       continue;
     }
-    support = st === ST_INTACT ? Math.max(support, (ly + 1) * VOX)
-      : Math.max(support, b.y[i] + VOX / 2);
+  }
+}
+
+// Progressive collapse: when a blast undermines the base ring (perimeter and
+// grid columns missing more than a metre of their footing), the facade loses
+// its feet column by column in a wave racing out from the blast, and every
+// floor plate and the service core above the ruined base pancakes down.
+function supportWave(b, point, radius) {
+  let cols = 0, bad = 0;
+  const reach = radius * 2.2;
+  const under = [];
+  for (let iz = 0; iz < b.nz; iz++) for (let ix = 0; ix < b.nx; ix++) {
+    const per = ix === 0 || iz === 0 || ix === b.nx - 1 || iz === b.nz - 1;
+    const grid = (ix % 8) === 4 && (iz % 8) === 4;
+    if (!per && !grid) continue;
+    cols++;
+    let gaps = 0;
+    for (let ly = 0; ly <= 5; ly++) {
+      const i = (ly * b.nz + iz) * b.nx + ix;
+      if (b.state[i] === ST_EMPTY) gaps++;
+    }
+    if (gaps >= 2) bad++;
+    const wx = b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX;
+    const wz = b.cz - b.nz * VOX / 2 + (iz + 0.5) * VOX;
+    const d0 = Math.hypot(wx - point.x, wz - point.z);
+    if (d0 > reach) continue;
+    // The whole damaged panel lets go: failed feet, or enough holes anywhere
+    // in the lower three storeys of the panel.
+    let holes = gaps;
+    if (gaps < 2) {
+      holes = 0;
+      for (let ly = 6; ly <= 14; ly++) {
+        const i = (ly * b.nz + iz) * b.nx + ix;
+        if (b.state[i] === ST_EMPTY) holes++;
+      }
+    }
+    if (gaps >= 2 || holes >= 3) under.push([ix, iz, d0 / 9]);
+  }
+  if (bad < 3 || bad < cols * 0.15) return;      // door openings alone never trip it
+  for (const [ix, iz, d] of under) b.wave.push({ ix, iz, d });
+  // Pancake: plates and core above the ruined base drop with the wave.
+  let k = 0;
+  for (let ly = 6; ly <= b.ny - 3; ly++) {
+    for (let iz = 0; iz < b.nz; iz++) for (let ix = 0; ix < b.nx; ix++) {
+      const i = (ly * b.nz + iz) * b.nx + ix;
+      const tp = b.type[i];
+      if (tp !== 7 && tp !== 8) continue;
+      if (b.state[i] !== ST_INTACT) continue;
+      b.state[i] = ST_FALL;
+      b.vy[i] = -1;
+      b.delay[i] = ly * 0.015 + k * 0.001;
+      b.restY[i] = VOX / 2 + (k % 7) * 0.4 + random() * 0.3;
+      b.vx[i] = (random() - 0.5) * 3; b.vz[i] = (random() - 0.5) * 3;
+      b.jx[i] = b.jz[i] = 0; b.rx[i] = b.rz[i] = 0;
+      b.hitP[i] = 0; b.bnc[i] = 0;
+      b.ax[i] = (random() - 0.5) * 2.4; b.az[i] = (random() - 0.5) * 2.4;
+      b.fall.push(i);
+      k++;
+    }
   }
 }
 
@@ -993,6 +1070,7 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
     }
     if (hit) {
       for (let ix = cix0; ix <= cix1; ix++) for (let iz = ciz0; iz <= ciz1; iz++) colCollapse(b, ix, iz);
+      supportWave(b, point, radius);
       touched.push(b);
     }
   }
@@ -1018,6 +1096,12 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
 function updateCollapse(dt) {
   thudCd -= dt;
   for (const b of buildings) {
+    if (!b.fall.length && !b.wave.length) continue;
+    for (let w = b.wave.length - 1; w >= 0; w--) {   // progressive collapse queue
+      const e = b.wave[w];
+      e.d -= dt;
+      if (e.d <= 0) { colCollapse(b, e.ix, e.iz); b.wave.splice(w, 1); }
+    }
     if (!b.fall.length) continue;
     for (let f = b.fall.length - 1; f >= 0; f--) {
       const i = b.fall[f];
@@ -1248,6 +1332,7 @@ function applyDayNight(k) {
   sun.color.lerpColors(DAY_SUN, NIGHT_SUN, k);
   sun.intensity = 2.6 - 2.0 * k;
   hemi.intensity = 1.6 - 1.05 * k;
+  fill.intensity = 0.45 - 0.25 * k;
   winLevel = 0.35 + 0.75 * k;
   if (starMat) starMat.opacity = 0.9 * k;
   if (sunDisc) sunDisc.material.opacity = 0.85 * (1 - k);
