@@ -52,11 +52,16 @@
   <div id="hint"></div>
 </div>
 
-<div id="title" class="screen show"><div>
+<div id="title" class="screen"><div>
   <h1>AFTERSHOCK</h1>
   <p>Steal the 1,281 kg penthouse safe. Wreck the money train. Take the city apart.</p>
   <p><span class="key">WASD</span> move · <span class="key">MOUSE</span> look · <span class="key">CLICK</span>/<span class="key">E</span> rocket · <span class="key">HOLD ALT</span> grapple · <span class="key">SPACE</span> to start</p>
   <p class="dim">? for all controls &nbsp;·&nbsp; an original tribute to Aftershock by @mattshumer on Spawn</p>
+</div></div>
+
+<div id="load" class="screen show"><div>
+  <h1>AFTERSHOCK</h1>
+  <p id="load-text">BUILDING THE CITY…</p>
 </div></div>
 
 <div id="paused" class="screen"><div>
@@ -307,96 +312,50 @@ let fireCd = 0, rebuildT = 0, hurtCd = 0, trainCd = 0, hornT = 6, hintT = 14, hu
 let bobT = 0, stepT = 0, camDip = 0, camRoll = 0, vmKick = 0, muzzleT = 0, strafeInput = 0;
 const waterT = { value: 0 };
 
-// --- buildings: real voxel structures -----------------------------------------
-// Each building is a hollow shell of 0.5 m voxels: a concrete slab band every
-// floor, a 1.5 m window row between bands, corner columns, a roof slab and a
-// parapet ring — and a real interior: a floor plate every storey and a
-// service core, so a blown hole reveals floors you can walk on. Columns that
-// lose support crumble into rubble; rocket hits throw chunks ballistic.
-const VOX = 0.5;
-const ST_EMPTY = 0, ST_INTACT = 1, ST_FALL = 2, ST_SETTLE = 3;
-// voxel types: 1 wall, 2 glass, 3 slab band, 4 roof, 5 parapet, 6 corner,
-// 7 interior floor plate, 8 service core
+// --- buildings: a sparse 5 cm voxel city -------------------------------------------
+// Nothing intact is ever stored: every building is an analytic shape function
+// (typeAt) sampled only where it matters — meshing, collision, carving. Damage
+// lives in sparse 10 cm carve maps, thrown debris in tumbling clods, settled
+// rubble in chunked heightfields — so the city costs memory like one at 50 cm.
+// Intact walls are merged quads; the 5 cm detail only appears around damage.
+const VOX = 0.05;
+const CS = 40;               // chunk edge in voxels (2 m): damage re-meshes per chunk
+const FH = 60;               // floor height in voxels (3 m)
+const TOPZ = 30;             // cornice + roof deck + parapet zone at the top, voxels
+// voxel kinds, one slot per palette colour
+const T_BASE = 1, T_SLAB = 2, T_GLASS = 3, T_LIT = 4, T_ROOF = 5, T_CORE = 6, T_COLM = 7, T_BEAM = 8, T_PLATE = 9;
+const KIND_COL = [null, '#8a92a4', '#9096a2', '#16273c', '#d9ae66', '#232a3d', '#6e7686', '#7b8290', '#6a7290', '#828a99'];
 let buildings = [];
+let cityReady = false;
 const winUniform = { value: 1.1 };
 const _vm = new THREE.Matrix4(), _vq = new THREE.Quaternion(), _ve = new THREE.Euler(),
   _vp = new THREE.Vector3(), _vs = new THREE.Vector3(), _vc = new THREE.Color();
 const voxHideMat = new THREE.MeshBasicMaterial({ visible: false });
 
 function makeBuilding(cx, cz, w, d, floors) {
-  const nx = Math.max(6, Math.round(w / VOX)), nz = Math.max(6, Math.round(d / VOX));
-  const ny = floors * 6 + 2;
-  const n = nx * nz * ny;
+  const nx = Math.max(8, Math.round(w / VOX)), nz = Math.max(8, Math.round(d / VOX)), ny = floors * FH + TOPZ;
   const b = {
     cx, cz, w: nx * VOX, d: nz * VOX, floors, nx, nz, ny,
-    state: new Uint8Array(n).fill(ST_INTACT),
-    y: new Float32Array(n), home: new Float32Array(n),
-    vy: new Float32Array(n), vx: new Float32Array(n), vz: new Float32Array(n),
-    restY: new Float32Array(n), delay: new Float32Array(n),
-    rx: new Float32Array(n), rz: new Float32Array(n),
-    jx: new Float32Array(n), jz: new Float32Array(n),
-    ax: new Float32Array(n), az: new Float32Array(n),
-    hitP: new Uint8Array(n), bnc: new Uint8Array(n),
-    type: new Uint8Array(n),
-    col: new Float32Array(n * 3), lit: new Float32Array(n), aint: new Float32Array(n),
-    fall: [], wave: [],
+    x0: cx - nx * VOX / 2, z0: cz - nz * VOX / 2,
+    carve: new Map(), carveKeys: [], chunkKeys: new Map(), keyChunk: new Map(),
+    cutFloors: new Set(), quads: new Map(), dead: new Set(), voxFaces: new Map(),
+    origAt: new Int32Array(floors), cutBelow: new Int16Array(floors + 1), nVis: floors,
+    collapsing: false,
   };
-  const base = concreteTint();
-  const slab = new THREE.Color('#9096a2'), colm = new THREE.Color('#7b8290');
-  const glass = new THREE.Color('#1c2c40'), litW = new THREE.Color('#d9ae66');
-  const roofC = new THREE.Color('#232a3d');
-  const plateC = new THREE.Color('#828a99'), coreC = new THREE.Color('#6e7686');
-  const beamC = new THREE.Color('#6a7280');
-  const coreX0 = Math.floor(nx / 2) - 2, coreX1 = coreX0 + 3;   // 2 m service core
-  const coreZ0 = Math.floor(nz / 2) - 2, coreZ1 = coreZ0 + 3;
-  // Structural grid: a support column every 4 m plus a beam ring under every
-  // floor plate, so interiors read as real framed space, not an empty shell.
-  // Walk-in entrances: 1.5 m x 2 m door openings on two facades.
-  const du = Math.min(nx - 4, Math.max(2, Math.round(nx * 0.3)));
-  const dv = Math.min(nz - 4, Math.max(2, Math.round(nz * 0.3)));
-  for (let ly = 0; ly < ny; ly++) {
-    const y = (ly + 0.5) * VOX;
-    const band = ly % 6;                        // 0 slab, 1-3 window row, 4-5 spandrel
-    const isRoof = ly === ny - 2, isPar = ly === ny - 1;
-    const isCor = ly === ny - 3;                // cornice course under the roof
-    for (let iz = 0; iz < nz; iz++) for (let ix = 0; ix < nx; ix++) {
-      const i = (ly * nz + iz) * nx + ix;
-      const per = ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1;
-      const corner = per && (ix === 0 || ix === nx - 1) && (iz === 0 || iz === nz - 1);
-      const core = ix >= coreX0 && ix <= coreX1 && iz >= coreZ0 && iz <= coreZ1;
-      const onGX = (ix % 8) === 4, onGZ = (iz % 8) === 4;
-      const door = ly <= 3 && ((iz === 0 && ix >= du && ix <= du + 2) ||
-                               (ix === nx - 1 && iz >= dv && iz <= dv + 2));
-      let type = 0, c = base;
-      if (door) { /* open lobby entrance */ }
-      else if (isPar) { if (per) { type = 5; c = slab; } }
-      else if (isRoof) { if (core) { type = 8; c = coreC; b.aint[i] = 1; } else { type = 4; c = roofC; } }
-      else if (per) {
-        if (isCor) { type = 11; c = slab; }     // cornice course, proud of the facade
-        else if (corner) { type = 6; c = colm; }
-        else if (band === 0) { type = 3; c = slab; }
-        else if (band >= 1 && band <= 3) {
-          // 1 m glass with a 0.5 m pier between, lit units hashed per window
-          const u = (iz === 0 || iz === nz - 1) ? ix : iz;
-          if (u % 3 !== 2) {
-            type = 2;
-            if (((u >> 1) * 73 + iz * 31 + ix * 17 + ly * 7) % 10 < 4) { c = litW; b.lit[i] = 1; }
-            else c = glass;
-          } else { type = 1; c = base; }
-        } else { type = 1; c = base; }
-      } else if (core) { type = 8; c = coreC; b.aint[i] = 1; }
-      else if (onGX && onGZ) { type = 9; c = colm; b.aint[i] = 1; }   // support column
-      else if (band === 5 && (onGX || onGZ)) { type = 10; c = beamC; b.aint[i] = 1; }
-      else if (band === 0) { type = 7; c = plateC; b.aint[i] = 1; }   // floor plate
-      if (type) {
-        const j = 0.94 + random() * 0.12;
-        b.col[i * 3] = c.r * j; b.col[i * 3 + 1] = c.g * j; b.col[i * 3 + 2] = c.b * j;
-      } else b.state[i] = ST_EMPTY;
-      b.type[i] = type;
-      b.home[i] = b.y[i] = y;
-    }
-  }
-  b.base = b.state.slice();          // original layout, for round resets
+  b.pal = KIND_COL.map(c => (c ? new THREE.Color(c) : null));
+  b.pal[T_BASE] = concreteTint();
+  refreshFloors(b);
+  b.coreX = Math.floor(nx / 2); b.coreZ = Math.floor(nz / 2);
+  // Entrances: 1.5 m wide, aligned to the 0.5 m facade segment grid.
+  b.du = THREE.MathUtils.clamp(Math.round(nx * 0.3 / 10) * 10, 10, nx - 40);
+  b.dv = THREE.MathUtils.clamp(Math.round(nz * 0.3 / 10) * 10, 10, nz - 40);
+  emitBuilding(b);
+  b.mesh = new THREE.Mesh(new THREE.BufferGeometry(), voxMat);
+  b.mesh.castShadow = b.mesh.receiveShadow = true;
+  scene.add(b.mesh);
+  b.detail = new THREE.Mesh(new THREE.BufferGeometry(), voxMat);
+  b.detail.castShadow = b.detail.receiveShadow = true;
+  scene.add(b.detail);
   // Invisible proxy box: cheap raycast target for the grapple and charges.
   const proxy = new THREE.Mesh(unitBox, voxHideMat);
   proxy.scale.set(nx * VOX, ny * VOX, nz * VOX);
@@ -405,43 +364,342 @@ function makeBuilding(cx, cz, w, d, floors) {
   b.proxy = proxy;
   grappleTargets.push(proxy);
   buildings.push(b);
+  rebuildBuilding(b);
+  return b;
 }
 
-// Write one voxel's instance matrix from its current state. Air cells have no
-// instance slot, so the mesh only ever carries real voxels.
-function voxWrite(b, i) {
-  const slot = b.slot ? b.slot[i] : -1;
-  if (slot < 0) return;
-  const st = b.state[i];
-  const ix = i % b.nx, iz = ((i / b.nx) | 0) % b.nz;
-  let rel = 0;
-  if (b.type[i] === 1 || b.type[i] === 6) rel = 0.06;              // wall / corner proud
-  else if (b.type[i] === 2) rel = -0.05;                           // glass recessed in the facade
-  else if (b.type[i] === 3) rel = -0.03;                           // slab band recessed
-  else if (b.type[i] === 11) rel = 0.12;                           // cornice course proud
-  const ox = ix === 0 ? -rel : ix === b.nx - 1 ? rel : 0;
-  const oz = iz === 0 ? -rel : iz === b.nz - 1 ? rel : 0;
-  _vp.set(b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX + ox, b.y[i],
-    b.cz - b.nz * VOX / 2 + (iz + 0.5) * VOX + oz);
-  if (st === ST_FALL || st === ST_SETTLE) {
-    _vp.x += b.jx[i]; _vp.z += b.jz[i];
-    _ve.set(b.rx[i], 0, b.rz[i]); _vq.setFromEuler(_ve);
-  } else _vq.identity();
-  const s = st === ST_EMPTY ? 0 : VOX;
-  _vs.set(s, s, s);
-  _vm.compose(_vp, _vq, _vs);
-  b.mesh.setMatrixAt(slot, _vm);
+// The analytic shape of a building: 0 = air, otherwise a palette slot.
+// World y is *visual*: demolished storeys compact out of the stack, so the
+// storeys above a cut settle down one storey each — a pancake, never a stub
+// floating over its own rubble.
+function typeAt(b, ix, iy, iz) {
+  if (ix < 0 || iz < 0 || iy < 0 || ix >= b.nx || iz >= b.nz || iy >= b.ny) return 0;
+  if (iy >= b.nVis * FH) return roofAt(b, ix, iy - b.nVis * FH, iz);
+  const v = (iy / FH) | 0;
+  if (v >= b.nVis) return 0;
+  const g = b.origAt[v];
+  return shapeAt(b, ix, iy - v * FH + g * FH, iz, g);
 }
 
-// Frustum-cull per building: generous sphere so flying chunks stay inside.
-function voxBounds(b) {
-  b.mesh.computeBoundingSphere();
-  if (b.mesh.boundingSphere) b.mesh.boundingSphere.radius = b.mesh.boundingSphere.radius * 1.6 + 6;
+// Cornice, parapet and roof deck above the top standing storey.
+function roofAt(b, ix, ty, iz) {
+  if (b.cutFloors.has(b.floors)) return 0;                 // roof zone gone
+  const nx = b.nx, nz = b.nz;
+  const edge = ix < 2 || iz < 2 || ix >= nx - 2 || iz >= nz - 2;
+  if (edge) return T_SLAB;                                 // cornice + parapet ring
+  if (ty < 18) return coreWallAt(b, ix, iz) ? T_CORE : T_ROOF;   // roof deck
+  return coreWallAt(b, ix, iz) ? T_CORE : 0;               // core bulkhead above deck
 }
 
-const voxMat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05 });
-// Lit windows feed their glow through a per-instance attribute so bloom
-// catches them at night without a material per building.
+// Shape at ORIGINAL (pre-collapse) coordinates: iy is pre-compaction, f the
+// storey it belongs to. Pure function of the untouched building.
+function shapeAt(b, ix, iy, iz, f) {
+  const nx = b.nx, nz = b.nz;
+  const inCore = ix >= b.coreX - 20 && ix <= b.coreX + 20 && iz >= b.coreZ - 20 && iz <= b.coreZ + 20;
+  if (inCore) return coreWallAt(b, ix, iz) ? T_CORE : 0;
+  // Walk-in entrances on two facades: 1.5 m wide, from the threshold slab top
+  // up to 2.7 m, through both wall layers. The slab lip under the door is the
+  // step you climb in over.
+  if (iy >= 10 && iy < 54 && ((iz < 2 && ix >= b.du && ix < b.du + 30) || (ix >= nx - 2 && iz >= b.dv && iz < b.dv + 30))) return 0;
+  const band = iy % FH;
+  const rim = ix === 0 || iz === 0 || ix === nx - 1 || iz === nz - 1;
+  if (rim && (ix < 20 || ix >= nx - 20) && (iz < 20 || iz >= nz - 20)) return T_COLM;   // corner piers
+  const edge = ix < 2 || iz < 2 || ix >= nx - 2 || iz >= nz - 2;
+  if (edge) {
+    if (!rim) return T_BASE;                       // inner shell layer: wall behind the glass
+    if (band < 10 || band >= 40) return T_BASE;
+    const alongZ = ix === 0 || ix === nx - 1;
+    const u = alongZ ? iz : ix;
+    if (u % 40 < 10) return T_BASE;               // 0.5 m pier between windows
+    const lit = (((u / 40) | 0) * 73 + (alongZ ? ix : iz) * 31 + b.floors * 7 + f * 13) % 10 < 4;
+    return lit ? T_LIT : T_GLASS;
+  }
+  if (band < 10) return T_PLATE;                  // floor slab you walk on
+  const gx = ix % 80, gz = iz % 80;
+  const onGX = gx >= 34 && gx <= 46, onGZ = gz >= 34 && gz <= 46;
+  if (onGX && onGZ) return T_COLM;                // 60 cm column on a 4 m grid
+  if (band >= 50 && (onGX || onGZ)) return T_BEAM;
+  return 0;
+}
+
+// Recompute the compacted storey map after cutFloors changes: origAt[v] is the
+// original storey standing at visual level v, cutBelow[g] the cuts under g.
+function refreshFloors(b) {
+  const cuts = b.cutFloors;
+  let below = 0, v = 0;
+  for (let g = 0; g <= b.floors; g++) {
+    b.cutBelow[g] = below;
+    if (g < b.floors && !cuts.has(g)) b.origAt[v++] = g;
+    if (cuts.has(g)) below++;
+  }
+  b.nVis = v;
+}
+
+function coreWallAt(b, ix, iz) {
+  const x0 = b.coreX - 20, x1 = b.coreX + 20, z0 = b.coreZ - 20, z1 = b.coreZ + 20;
+  if (ix < x0 || ix > x1 || iz < z0 || iz > z1) return false;
+  return ix < x0 + 2 || ix > x1 - 2 || iz < z0 + 2 || iz > z1 - 2;
+}
+
+// --- damage: sparse 10 cm carve maps, chunk re-meshing ------------------------------
+const k10 = (x, y, z) => (x >> 1) + (y >> 1) * 1024 + (z >> 1) * 1048576;
+function chunkIndex(b, wx, wy, wz) {
+  const nxc = Math.ceil(b.nx / CS), nzc = Math.ceil(b.nz / CS);
+  return ((wy / CS) | 0) * nxc * nzc + ((wz / CS) | 0) * nxc + ((wx / CS) | 0);
+}
+function carveAt(b, ix, iy, iz) {
+  const k = k10(ix, iy, iz);
+  if (b.carve.has(k)) return false;
+  b.carve.set(k, 1);
+  b.carveKeys.push(k);
+  const ci = chunkIndex(b, ix, iy, iz);
+  b.keyChunk.set(k, ci);
+  let ks = b.chunkKeys.get(ci);
+  if (!ks) { ks = []; b.chunkKeys.set(ci, ks); }
+  ks.push(k);
+  b.dead.add(ci);
+  b.voxFaces.delete(ci);                           // cache invalid
+  return true;
+}
+function solidAt(b, ix, iy, iz) {
+  if (!typeAt(b, ix, iy, iz)) return false;
+  return !b.carve.has(k10(ix, iy, iz));
+}
+
+// --- merged quads for the intact shell ------------------------------------------------
+// A quad is {a, p, u0, u1, v0, v1, d, k, lit}: a face normal along axis a at local
+// voxel plane p. a=0: u spans z, v spans y; a=1: u spans x, v spans z; a=2: u spans
+// x, v spans y. Segments are chunk-aligned, so a damaged chunk drops its own quads.
+const QNRM = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+const QCORN = [
+  [[0, 0], [1, 0], [1, 1], [0, 1]],   // +X (v,u)
+  [[0, 0], [0, 1], [1, 1], [1, 0]],   // -X (v,u)
+  [[0, 0], [0, 1], [1, 1], [1, 0]],   // +Y (u,v)
+  [[0, 0], [1, 0], [1, 1], [0, 1]],   // -Y (u,v)
+  [[0, 0], [1, 0], [1, 1], [0, 1]],   // +Z (u,v)
+  [[0, 0], [0, 1], [1, 1], [1, 0]],   // -Z (u,v)
+];
+
+// Expand one quad (local voxel units) into positions/normals/colour; dy settles
+// it down by whole storeys once floors below are demolished.
+function pushQuad(out, b, q, ox, oz, dy) {
+  const { a, p, u0, u1, v0, v1, d, k, lit } = q;
+  const dir = a * 2 + (d > 0 ? 0 : 1);
+  const n = QNRM[dir], cc = QCORN[dir], col = b.pal[k];
+  const base = out.pos.length / 3;
+  for (let i = 0; i < 4; i++) {
+    const s = cc[i];
+    let x, y, z;
+    if (a === 0) { x = p; y = s[0] ? v1 : v0; z = s[1] ? u1 : u0; }
+    else if (a === 1) { x = s[0] ? u1 : u0; y = p; z = s[1] ? v1 : v0; }
+    else { x = s[0] ? u1 : u0; y = s[1] ? v1 : v0; z = p; }
+    out.pos.push(ox + x * VOX, (y + dy) * VOX, oz + z * VOX);
+    out.nrm.push(n[0], n[1], n[2]);
+    out.col.push(col.r, col.g, col.b);
+    out.lit.push(lit);
+    out.int.push(k === T_CORE || k === T_COLM || k === T_BEAM || k === T_PLATE ? 1 : 0);
+  }
+  out.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+// Emit the merged quads of one building, chunk by chunk, band by band.
+function emitBuilding(b) {
+  const { nx, nz, floors } = b;
+  const put = (sx, sy, sz, a, p, u0, u1, v0, v1, d, k, lit) => {
+    const ci = chunkIndex(b, sx, sy, sz);
+    let q = b.quads.get(ci);
+    if (!q) { q = []; b.quads.set(ci, q); }
+    q.push({ a, p, u0, u1, v0, v1, d, k, lit });
+  };
+  const run = (lo, hi, step, fn) => {
+    for (let s = Math.floor(lo / step) * step; s < hi; s += step) {
+      const a0 = Math.max(lo, s), a1 = Math.min(hi, s + step);
+      if (a1 > a0) fn(a0, a1);
+    }
+  };
+  // Facades: four sides, two wall layers, band by band, 0.5 m segments.
+  for (let side = 0; side < 4; side++) {
+    const alongZ = side < 2;                      // sides 0/1 are the ix faces
+    const face = side % 2;                        // 0: low coordinate, 1: high
+    const span = alongZ ? nz : nx;
+    const nEdge = alongZ ? nx : nz;
+    const a = alongZ ? 0 : 2;
+    const out = face === 0 ? -1 : 1;
+    const doorU = side === 2 ? [b.du, b.du + 30] : side === 3 ? [b.dv, b.dv + 30] : null;
+    for (let f = 0; f < floors; f++) {
+      const y0 = f * FH;
+      for (const [ba, bb] of [[0, 10], [10, 40], [40, 60]]) {
+        const v0 = y0 + ba, v1 = y0 + bb;
+        run(0, span, 10, (u0, u1) => {
+          const mid = (u0 + u1) >> 1;
+          const inDoor = doorU && mid >= doorU[0] && mid < doorU[1];
+          // Entrance: glass band out, base band only above the opening head,
+          // threshold slab band kept — matches the shapeAt door hole.
+          let vo = v0;
+          if (inDoor) {
+            if (ba === 10) return;
+            vo = Math.max(v0, y0 + 54);
+          }
+          if (vo >= v1) return;
+          const sx = alongZ ? (face === 0 ? 0 : nx - 1) : u0;
+          const sz = alongZ ? u0 : (face === 0 ? 0 : nz - 1);
+          const corner = u1 <= 20 || u0 >= span - 20;
+          let k = T_BASE, lit = 0;
+          if (!corner && ba === 10 && u0 % 40 >= 10) {
+            const faceTerm = alongZ ? (face === 0 ? 0 : nx - 1) : (face === 0 ? 0 : nz - 1);
+            const seed = ((u0 / 40) | 0) * 73 + faceTerm * 31 + floors * 7 + f * 13;
+            if (seed % 10 < 4) { k = T_LIT; lit = 1; } else k = T_GLASS;
+          } else if (corner) k = T_COLM;
+          // outer face and inner face of the wall
+          put(sx, vo, sz, a, face === 0 ? 0 : nEdge, u0, u1, vo, v1, out, k, lit);
+          put(sx, vo, sz, a, face === 0 ? 2 : nEdge - 2, u0, u1, vo, v1, -out, T_BASE, 0);
+        });
+      }
+    }
+    // cornice course and parapet ring
+    const ty0 = floors * FH;
+    run(0, span, 10, (u0, u1) => {
+      const sx = alongZ ? (face === 0 ? 0 : nx - 1) : u0;
+      const sz = alongZ ? u0 : (face === 0 ? 0 : nz - 1);
+      put(sx, ty0, sz, a, face === 0 ? 0 : nEdge, u0, u1, ty0, ty0 + 8, out, T_SLAB, 0);
+      put(sx, ty0, sz, a, face === 0 ? 2 : nEdge - 2, u0, u1, ty0, ty0 + 8, -out, T_BASE, 0);
+      put(sx, ty0 + 8, sz, a, face === 0 ? 0 : nEdge, u0, u1, ty0 + 8, ty0 + 30, out, T_SLAB, 0);
+      put(sx, ty0 + 8, sz, a, face === 0 ? 2 : nEdge - 2, u0, u1, ty0 + 8, ty0 + 30, -out, T_BASE, 0);
+    });
+  }
+  // Floor plates: walking surface and the ceiling below it.
+  for (let f = 0; f < floors; f++) {
+    const y = f * FH;
+    run(0, nx, 20, (x0, x1) => run(0, nz, 20, (z0, z1) => {
+      put(x0, y + 10, z0, 1, y + 10, x0, x1, z0, z1, 1, T_PLATE, 0);
+      put(x0, y, z0, 1, y, x0, x1, z0, z1, -1, T_PLATE, 0);
+    }));
+  }
+  // Roof deck: top you stand on, ceiling of the top storey.
+  const ty0 = floors * FH;
+  run(0, nx, 20, (x0, x1) => run(0, nz, 20, (z0, z1) => {
+    put(x0, ty0 + 18, z0, 1, ty0 + 18, x0, x1, z0, z1, 1, T_ROOF, 0);
+    put(x0, ty0 + 8, z0, 1, ty0 + 8, x0, x1, z0, z1, -1, T_ROOF, 0);
+  }));
+  // Service core: four walls per storey, plus the bulkhead above the deck.
+  const cx0 = b.coreX - 20, cx1 = b.coreX + 20, cz0 = b.coreZ - 20, cz1 = b.coreZ + 20;
+  for (let f = 0; f <= floors; f++) {
+    const v0 = f * FH, v1 = Math.min(v0 + FH, ty0 + 30);
+    if (v0 >= v1) continue;
+    run(cz0, cz1, 20, (z0, z1) => {
+      put(cx0, v0, z0, 0, cx0, z0, z1, v0, v1, -1, T_CORE, 0);
+      put(cx1, v0, z0, 0, cx1 + 2, z0, z1, v0, v1, 1, T_CORE, 0);
+    });
+    run(cx0, cx1, 20, (x0, x1) => {
+      put(x0, v0, cz0, 2, cz0, x0, x1, v0, v1, -1, T_CORE, 0);
+      put(x0, v0, cz1, 2, cz1 + 2, x0, x1, v0, v1, 1, T_CORE, 0);
+    });
+  }
+  // Columns on the 4 m grid, and the beam ring under every floor plate.
+  for (let ix = 34; ix + 12 < nx; ix += 80) for (let iz = 34; iz + 12 < nz; iz += 80) {
+    for (let f = 0; f < floors; f++) {
+      const v0 = f * FH;
+      run(v0, v0 + FH, 10, (ya, yb) => {
+        put(ix, ya, iz, 0, ix, iz, iz + 12, ya, yb, -1, T_COLM, 0);
+        put(ix, ya, iz, 0, ix + 12, iz, iz + 12, ya, yb, 1, T_COLM, 0);
+        put(ix, ya, iz, 2, iz, ix, ix + 12, ya, yb, -1, T_COLM, 0);
+        put(ix, ya, iz, 2, iz + 12, ix, ix + 12, ya, yb, 1, T_COLM, 0);
+      });
+    }
+  }
+  for (let iz = 34; iz + 12 < nz; iz += 80) {
+    for (let f = 0; f < floors; f++) {
+      const ya = f * FH + 50;
+      run(0, nx, 10, (x0, x1) => {
+        put(x0, ya, iz, 2, iz, x0, x1, ya, ya + 10, -1, T_BEAM, 0);
+        put(x0, ya, iz, 2, iz + 12, x0, x1, ya, ya + 10, 1, T_BEAM, 0);
+      });
+    }
+  }
+  for (let ix = 34; ix + 12 < nx; ix += 80) {
+    for (let f = 0; f < floors; f++) {
+      const ya = f * FH + 50;
+      run(0, nz, 10, (z0, z1) => {
+        put(ix, ya, z0, 0, ix, z0, z1, ya, ya + 10, -1, T_BEAM, 0);
+        put(ix, ya, z0, 0, ix + 12, z0, z1, ya, ya + 10, 1, T_BEAM, 0);
+      });
+    }
+  }
+}
+
+// Voxel-level faces for one damaged chunk: the 5 cm detail around a hole.
+function chunkFaces(b, ci) {
+  const nxc = Math.ceil(b.nx / CS), nzc = Math.ceil(b.nz / CS);
+  const cy = (ci / (nxc * nzc)) | 0, r = ci % (nxc * nzc), cz = (r / nxc) | 0, cx = r % nxc;
+  const x0 = cx * CS, y0 = cy * CS, z0 = cz * CS;
+  const x1 = Math.min(x0 + CS, b.nx), y1 = Math.min(y0 + CS, b.ny), z1 = Math.min(z0 + CS, b.nz);
+  const quads = [];
+  for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
+    const k = typeAt(b, x, y, z);
+    if (!k || b.carve.has(k10(x, y, z))) continue;
+    const lit = k === T_LIT ? 1 : 0;
+    if (!solidAt(b, x + 1, y, z)) quads.push({ a: 0, p: x + 1, u0: z, u1: z + 1, v0: y, v1: y + 1, d: 1, k, lit });
+    if (!solidAt(b, x - 1, y, z)) quads.push({ a: 0, p: x, u0: z, u1: z + 1, v0: y, v1: y + 1, d: -1, k, lit });
+    if (!solidAt(b, x, y + 1, z)) quads.push({ a: 1, p: y + 1, u0: x, u1: x + 1, v0: z, v1: z + 1, d: 1, k, lit });
+    if (!solidAt(b, x, y - 1, z)) quads.push({ a: 1, p: y, u0: x, u1: x + 1, v0: z, v1: z + 1, d: -1, k, lit });
+    if (!solidAt(b, x, y, z + 1)) quads.push({ a: 2, p: z + 1, u0: x, u1: x + 1, v0: y, v1: y + 1, d: 1, k, lit });
+    if (!solidAt(b, x, y, z - 1)) quads.push({ a: 2, p: z, u0: x, u1: x + 1, v0: y, v1: y + 1, d: -1, k, lit });
+  }
+  return quads;
+}
+
+// Re-mesh the intact shell of one building: merged quads minus demolished
+// storeys, with everything above a cut settled down a storey.
+function rebuildMain(b) {
+  const out = { pos: [], nrm: [], col: [], lit: [], int: [], idx: [] };
+  const ox = b.x0, oz = b.z0;
+  const cut = b.cutFloors;
+  for (const [ci, qs] of b.quads) {
+    if (b.dead.has(ci)) continue;
+    for (const q of qs) {
+      // horizontal faces store their y plane in p; v0/v1 are the z span
+      const g = ((q.a === 1 ? q.p : q.v0) / FH) | 0;
+      if (cut.has(g)) continue;                            // demolished storey
+      // standing storeys settle by one storey per cut below them; the roof rides along
+      const dy = -b.cutBelow[Math.min(g, b.floors)] * FH;
+      pushQuad(out, b, q, ox, oz, dy);
+    }
+  }
+  swapGeo(b.mesh, out);
+}
+
+// The 5 cm detail around damage lives in its own mesh: collapses re-mesh only
+// the cheap intact shell, blasts re-mesh the detail.
+function rebuildDetail(b) {
+  const out = { pos: [], nrm: [], col: [], lit: [], int: [], idx: [] };
+  const ox = b.x0, oz = b.z0;
+  for (const ci of b.dead) {
+    let qs = b.voxFaces.get(ci);
+    if (!qs) { qs = chunkFaces(b, ci); b.voxFaces.set(ci, qs); }
+    for (const q of qs) pushQuad(out, b, q, ox, oz, 0);
+  }
+  swapGeo(b.detail, out);
+}
+
+function swapGeo(mesh, out) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(out.pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(out.nrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(out.col, 3));
+  geo.setAttribute('aLit', new THREE.Float32BufferAttribute(out.lit, 1));
+  geo.setAttribute('aInt', new THREE.Float32BufferAttribute(out.int, 1));
+  geo.setIndex(out.idx);
+  geo.computeBoundingSphere();
+  if (geo.boundingSphere) geo.boundingSphere.radius = geo.boundingSphere.radius * 1.15 + 3;
+  mesh.geometry.dispose();
+  mesh.geometry = geo;
+}
+
+function rebuildBuilding(b) { rebuildMain(b); rebuildDetail(b); }
+
+const voxMat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0.05, vertexColors: true });
+// Lit windows feed their glow through vertex attributes so bloom catches them
+// at night without a material per building; aInt keeps interiors readable.
 voxMat.onBeforeCompile = sh => {
   sh.uniforms.uWin = winUniform;
   sh.vertexShader = sh.vertexShader
@@ -449,49 +707,10 @@ voxMat.onBeforeCompile = sh => {
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLit = aLit;\nvInt = aInt;');
   sh.fragmentShader = sh.fragmentShader
     .replace('#include <common>', '#include <common>\nuniform float uWin;\nvarying float vLit;\nvarying float vInt;')
-    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * uWin * vec3(1.0, 0.72, 0.32) + vInt * vec3(0.35, 0.37, 0.42);');
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * uWin * vec3(1.0, 0.72, 0.32) + vInt * vec3(0.07, 0.075, 0.09);');
 };
-
-function buildVoxMesh() {
-  for (const b of buildings) {
-    const geo = unitBox.clone();
-    geo.setAttribute('aLit', new THREE.InstancedBufferAttribute(b.lit, 1));
-    geo.setAttribute('aInt', new THREE.InstancedBufferAttribute(b.aint, 1));
-    b.mesh = new THREE.InstancedMesh(geo, voxMat, b.state.length);
-    b.mesh.castShadow = b.mesh.receiveShadow = true;
-    b.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    // Compact instances: only cells that start solid get a slot.
-    b.slot = new Int32Array(b.state.length).fill(-1);
-    let k = 0;
-    for (let i = 0; i < b.state.length; i++) {
-      if (b.base[i] === ST_INTACT) {
-        b.slot[i] = k++;
-        _vc.setRGB(b.col[i * 3], b.col[i * 3 + 1], b.col[i * 3 + 2]);
-        b.mesh.setColorAt(b.slot[i], _vc);
-      }
-      voxWrite(b, i);
-    }
-    b.mesh.count = k;
-    b.mesh.instanceColor.needsUpdate = true;
-    voxBounds(b);
-    scene.add(b.mesh);
-  }
-}
-
-function resetVoxels() {
-  for (const b of buildings) {
-    b.state.set(b.base);
-    b.y.set(b.home);
-    b.vy.fill(0); b.vx.fill(0); b.vz.fill(0); b.rx.fill(0); b.rz.fill(0);
-    b.hitP.fill(0); b.bnc.fill(0); b.delay.fill(0); b.jx.fill(0); b.jz.fill(0);
-    b.fall.length = 0; b.wave.length = 0;
-    for (let i = 0; i < b.state.length; i++) voxWrite(b, i);
-    b.mesh.instanceMatrix.needsUpdate = true;
-    voxBounds(b);
-  }
-}
-
-function genCity() {
+const CITY_SPECS = (() => {
+  const specs = [];
   for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
     if (i === 2) continue;                        // the central avenue: spawn to tower
     if (i === 0 && j === 0) continue;             // the extraction plaza
@@ -500,18 +719,35 @@ function genCity() {
     const x0 = blockStart(i), z0 = blockStart(j);
     if (random() < 0.55) {
       const w = 8 + random() * 5, d = 8 + random() * 5;
-      makeBuilding(x0 + 8 + (random() - 0.5) * 2, z0 + 8 + (random() - 0.5) * 2, w, d, 3 + Math.floor(random() * 8));
+      specs.push([x0 + 8 + (random() - 0.5) * 2, z0 + 8 + (random() - 0.5) * 2, w, d, 3 + Math.floor(random() * 8)]);
     } else {
       for (const half of [0, 1]) {
         const w = 4.6 + random() * 1.8, d = 8 + random() * 5;
-        makeBuilding(x0 + 3.6 + half * 8.8 + (random() - 0.5) * 0.8, z0 + 8 + (random() - 0.5) * 2, w, d, 3 + Math.floor(random() * 9));
+        specs.push([x0 + 3.6 + half * 8.8 + (random() - 0.5) * 0.8, z0 + 8 + (random() - 0.5) * 2, w, d, 3 + Math.floor(random() * 9)]);
       }
     }
   }
-  makeBuilding(0, 0, 12, 12, 15);                  // the tower: 45 m, safe on top
+  specs.push([0, 0, 12, 12, 15]);                 // the tower: 45 m, safe on top
+  return specs;
+})();
+// The city meshes in progressively so the title screen shows progress instead
+// of freezing; #sync builds it all up front (headless tests).
+let cityDone = 0;
+async function genCity() {
+  const sync = launchParam('sync') !== null;
+  const txt = $('load-text');
+  for (const s of CITY_SPECS) {
+    makeBuilding(s[0], s[1], s[2], s[3], s[4]);
+    cityDone++;
+    if (txt) txt.textContent = `BUILDING THE CITY — ${Math.round(cityDone / CITY_SPECS.length * 100)}%`;
+    if (!sync) await new Promise(r => setTimeout(r, 0));
+  }
   buildMarket(48, -48);
   buildHarbor(48, 48);
   buildWater();
+  cityReady = true;
+  $('load').classList.remove('show');
+  $('title').classList.add('show');
 }
 
 // --- districts: the market and the harbor ---------------------------------------
@@ -586,76 +822,297 @@ function buildWater() {
   scene.add(water);
 }
 
-// --- debris -------------------------------------------------------------------
-const debrisPool = [];
+// --- dynamic debris and settled rubble ---------------------------------------------
+// Explosions vaporize a core and hurl the surrounding mass as tumbling clods
+// (one instanced box each). Clods fall, bounce and settle; on settling their
+// volume is baked into a rubble heightfield, which is the single source of
+// truth for ground height, player collision and angle-of-repose flow. The
+// heightfield is re-meshed per rubble chunk, so settled rubble renders as real
+// geometry you can walk on and that keeps spreading downhill.
+const RUB = 0.5, RUB_MIN = -92, RUB_N = 368;           // 0.5 m rubble cells over the city
+const RUB_CELLS = RUB_N * RUB_N;
+const rubbleH = new Float32Array(RUB_CELLS);            // top surface height per cell
+const rubbleK = new Uint8Array(RUB_CELLS);             // material kind per cell (for tint)
+const rubbleDirty = new Set();                         // rubble chunks needing a re-mesh
+const RUB_CH = 8, RUB_CHN = RUB_N / RUB_CH;            // 8-cell (4 m) rubble chunks
+const rubbleMeshes = new Array(RUB_CHN * RUB_CHN).fill(null);
+const rubbleMat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, vertexColors: true, side: THREE.DoubleSide });
+const rubbleBase = new THREE.Color('#4a5064');
+const KIND_THREE = KIND_COL.map(c => (c ? new THREE.Color(c) : rubbleBase));
+const kindCol = k => (KIND_THREE[k] || rubbleBase);
+
+// Flying clods: a capped pool of instanced boxes. Settled clods are baked into
+// the heightfield and their instance is recycled, so this stays bounded.
+const DEB_MAX = 4000;
+let debMesh = null;
+const deb = [];
+const _debC = new THREE.Color();
+
 function buildDebris() {
-  const mats = ['#3a4157', '#2c3348', '#454c66'].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 1 }));
-  for (let i = 0; i < 140; i++) {
-    const mesh = new THREE.Mesh(unitBox, mats[i % 3]);
-    mesh.visible = false;
-    mesh.castShadow = false;
-    scene.add(mesh);
-    debrisPool.push({ mesh, active: false, vel: new THREE.Vector3(), ang: new THREE.Vector3(), life: 0, maxLife: 1, base: 0.4 });
+  debMesh = new THREE.InstancedMesh(unitBox, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0.02, vertexColors: false }), DEB_MAX);
+  debMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  debMesh.castShadow = false;
+  debMesh.receiveShadow = false;
+  debMesh.frustumCulled = false;
+  debMesh.count = DEB_MAX;
+  for (let i = 0; i < DEB_MAX; i++) {
+    deb.push({ on: false, x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, rz: 0, ax: 0, ay: 0, az: 0, s: 0.2, k: T_BASE, bnc: 0 });
+    _vm.makeScale(0, 0, 0); _vm.setPosition(0, -999, 0);
+    debMesh.setMatrixAt(i, _vm);
+    debMesh.setColorAt(i, rubbleBase);
+  }
+  debMesh.instanceMatrix.needsUpdate = true;
+  if (debMesh.instanceColor) debMesh.instanceColor.needsUpdate = true;
+  scene.add(debMesh);
+  // A hidden ground plane per rubble chunk, created lazily on first mesh.
+}
+
+function rubbleIndex(x, z) {
+  const cx = Math.floor((x - RUB_MIN) / RUB), cz = Math.floor((z - RUB_MIN) / RUB);
+  if (cx < 0 || cz < 0 || cx >= RUB_N || cz >= RUB_N) return -1;
+  return cz * RUB_N + cx;
+}
+function groundHeight(x, z) {
+  const i = rubbleIndex(x, z);
+  return i < 0 ? 0 : rubbleH[i];
+}
+
+// Launch one clod of destroyed mass away from a blast.
+function spawnClod(x, y, z, vx, vy, vz, s, k) {
+  for (let tries = 0; tries < 24; tries++) {
+    const i = (Math.random() * DEB_MAX) | 0;
+    const d = deb[i];
+    if (d.on) continue;
+    d.on = true; d.x = x; d.y = y; d.z = z;
+    d.vx = vx; d.vy = vy; d.vz = vz;
+    d.rx = random() * 6.28; d.ry = random() * 6.28; d.rz = random() * 6.28;
+    d.ax = (random() - 0.5) * 10; d.ay = (random() - 0.5) * 10; d.az = (random() - 0.5) * 10;
+    d.s = s; d.k = k; d.bnc = 0;
+    _debC.copy(kindCol(k)).multiplyScalar(0.85 + random() * 0.3);
+    debMesh.setColorAt(i, _debC);
+    if (debMesh.instanceColor) debMesh.instanceColor.needsUpdate = true;
+    return;
   }
 }
-function debrisBurst(pos, n, spread = 2) {
-  for (let i = 0; i < n; i++) {
-    const d = debrisPool.find(x => !x.active);
-    if (!d) return;
-    d.active = true;
-    d.life = d.maxLife = 1.1 + random() * 0.9;
-    d.base = 0.25 + random() * 0.5;
-    d.mesh.visible = true;
-    d.mesh.scale.setScalar(d.base);
-    d.mesh.position.set(pos.x + (random() - 0.5) * spread, pos.y + (random() - 0.5) * spread, pos.z + (random() - 0.5) * spread);
-    d.vel.set((random() - 0.5) * 10, 3 + random() * 9, (random() - 0.5) * 10);
-    d.ang.set((random() - 0.5) * 9, (random() - 0.5) * 9, (random() - 0.5) * 9);
+
+// Bake a settled clod into the rubble heightfield and free its instance.
+// The clod's volume is deposited as a slice of height over the cells it covers
+// (pile height = total volume / area, the way real debris stacks), capped so no
+// column can spike; the heightfield then slumps to the angle of repose.
+const RUB_MAX = 8;
+function settleClod(d, i) {
+  const r = d.s * 0.5;
+  const x0 = Math.floor((d.x - r - RUB_MIN) / RUB), x1 = Math.floor((d.x + r - RUB_MIN) / RUB);
+  const z0 = Math.floor((d.z - r - RUB_MIN) / RUB), z1 = Math.floor((d.z + r - RUB_MIN) / RUB);
+  let n = 0;
+  for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++)
+    if (cx >= 0 && cz >= 0 && cx < RUB_N && cz < RUB_N) n++;
+  const vol = d.s * d.s * d.s * 3;                  // loose clump of fragments
+  const add = n ? Math.min(vol / (n * RUB * RUB), 0.6) : 0;
+  for (let cz = z0; cz <= z1; cz++) for (let cx = x0; cx <= x1; cx++) {
+    if (cx < 0 || cz < 0 || cx >= RUB_N || cz >= RUB_N) continue;
+    const idx = cz * RUB_N + cx;
+    rubbleH[idx] = Math.min(rubbleH[idx] + add, RUB_MAX);
+    rubbleK[idx] = d.k;
+    flowActive.add(idx);
+    markRubbleDirty(cx, cz);
   }
+  d.on = false;
+  _vm.makeScale(0, 0, 0); _vm.setPosition(0, -999, 0);
+  debMesh.setMatrixAt(i, _vm);
 }
+
+function markRubbleDirty(cx, cz) {
+  const gx = (cx / RUB_CH) | 0, gz = (cz / RUB_CH) | 0;
+  if (gx < 0 || gz < 0 || gx >= RUB_CHN || gz >= RUB_CHN) return;
+  rubbleDirty.add(gz * RUB_CHN + gx);
+}
+
 function updateDebris(dt) {
-  for (const d of debrisPool) {
-    if (!d.active) continue;
-    d.vel.y -= 22 * dt;
-    d.mesh.position.addScaledVector(d.vel, dt);
-    d.mesh.rotation.x += d.ang.x * dt;
-    d.mesh.rotation.y += d.ang.y * dt;
-    d.mesh.rotation.z += d.ang.z * dt;
-    if (d.mesh.position.y < d.base / 2 && d.vel.y < 0) {
-      d.mesh.position.y = d.base / 2;
-      d.vel.y *= -0.35; d.vel.x *= 0.72; d.vel.z *= 0.72;
-      if (Math.abs(d.vel.y) < 1) d.vel.y = 0;
+  let any = false;
+  for (let i = 0; i < DEB_MAX; i++) {
+    const d = deb[i];
+    if (!d.on) continue;
+    any = true;
+    d.vy -= 22 * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    d.rx += d.ax * dt; d.ry += d.ay * dt; d.rz += d.az * dt;
+    const gh = groundHeight(d.x, d.z) + d.s * 0.5;
+    if (d.y <= gh && d.vy < 0) {
+      d.y = gh;
+      if (d.bnc < 1 && Math.abs(d.vy) > 5) {          // one bounce, then settle
+        d.bnc++;
+        d.vy = -d.vy * 0.3; d.vx *= 0.6; d.vz *= 0.6;
+        d.ax *= 0.5; d.ay *= 0.5; d.az *= 0.5;
+      } else {
+        settleClod(d, i);
+        continue;
+      }
     }
-    d.life -= dt;
-    if (d.life < 0.4) d.mesh.scale.setScalar(d.base * Math.max(0.01, d.life / 0.4));
-    if (d.life <= 0) { d.active = false; d.mesh.visible = false; }
+    // A clod sweeping through your head hurts and shoves you.
+    if (Math.abs(player.pos.x - d.x) < 0.7 && Math.abs(player.pos.z - d.z) < 0.7 &&
+        d.y < player.pos.y + EYE + 0.2 && d.y > player.pos.y - 0.2 && Math.hypot(d.vx, d.vy, d.vz) > 6) {
+      hurt(12, _v2.set(d.x, d.y, d.z));
+      d.vx *= -0.3; d.vz *= -0.3;
+    }
+    _ve.set(d.rx, d.ry, d.rz); _vq.setFromEuler(_ve);
+    _vp.set(d.x, d.y, d.z); _vs.setScalar(d.s);
+    _vm.compose(_vp, _vq, _vs);
+    debMesh.setMatrixAt(i, _vm);
+  }
+  if (any) debMesh.instanceMatrix.needsUpdate = true;
+}
+
+// --- angle-of-repose flow -----------------------------------------------------------
+// Settled rubble spreads: any cell standing steeper than the repose angle sheds
+// material to its lowest neighbour, so piles slump and creep across the street
+// the way real debris does. Only cells that hold rubble stay in `flowActive`,
+// so the pass always works on the pile itself instead of sampling the empty
+// city at random and missing it.
+const REPOSE = 0.55;
+let flowT = 0;
+const flowActive = new Set();
+function updateRubbleFlow(dt) {
+  flowT -= dt;
+  if (flowT > 0) return;
+  flowT = 0.12;
+  if (!flowActive.size) return;
+  const list = [...flowActive];
+  for (let n = 0; n < list.length; n++) {
+    const idx = list[n];
+    const h = rubbleH[idx];
+    if (h <= 0.05) { flowActive.delete(idx); continue; }
+    const cx = idx % RUB_N, cz = (idx / RUB_N) | 0;
+    // find the lowest of the four neighbours
+    let lo = h, li = -1;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx, nz = cz + dz;
+      if (nx < 0 || nz < 0 || nx >= RUB_N || nz >= RUB_N) continue;
+      const j = nz * RUB_N + nx;
+      if (rubbleH[j] < lo) { lo = rubbleH[j]; li = j; }
+    }
+    if (li < 0 || h - lo < REPOSE) continue;
+    const move = Math.min((h - lo) * 0.5, 0.4);       // shed a slice downhill
+    rubbleH[idx] = h - move;
+    rubbleH[li] += move;
+    rubbleK[li] = rubbleK[idx];
+    flowActive.add(li);
+    markRubbleDirty(cx, cz);
+    markRubbleDirty(li % RUB_N, (li / RUB_N) | 0);
   }
 }
 
-// --- rubble piles ------------------------------------------------------------------
-// Destroyed floors leave rubble at the street: low settled piles you can walk on,
-// tall debris piles that block a path until a blast clears it.
-const piles = [];
-const pileMatLow = new THREE.MeshStandardMaterial({ color: '#3a4157', roughness: 1 });
-const pileMatHigh = new THREE.MeshStandardMaterial({ color: '#2c3348', roughness: 1 });
-
-function spawnPile(b, tall) {
-  let p = piles.find(x => x.b === b);
-  if (!p) {
-    p = { b, mesh: new THREE.Mesh(unitBox, tall ? pileMatHigh : pileMatLow), alive: true, x: b.cx, z: b.cz, hw: b.w * 0.42, hd: b.d * 0.42, top: 0, tall: false };
-    p.mesh.castShadow = p.mesh.receiveShadow = true;
-    scene.add(p.mesh);
-    piles.push(p);
+// --- rubble meshing -----------------------------------------------------------------
+// Each 4 m rubble chunk is re-meshed from the heightfield when it changes: a top
+// quad per cell plus skirts down to lower neighbours, tinted by material.
+function rebuildRubbleChunk(gci) {
+  const gx = gci % RUB_CHN, gz = (gci / RUB_CHN) | 0;
+  const pos = [], nrm = [], col = [], idx = [];
+  const c0 = gx * RUB_CH, r0 = gz * RUB_CH;
+  const x0 = RUB_MIN + c0 * RUB, z0 = RUB_MIN + r0 * RUB;
+  const cellH = (cx, cz) => (cx < 0 || cz < 0 || cx >= RUB_N || cz >= RUB_N) ? 0 : rubbleH[cz * RUB_N + cx];
+  const cellK = (cx, cz) => (cx < 0 || cz < 0 || cx >= RUB_N || cz >= RUB_N) ? 0 : rubbleK[cz * RUB_N + cx];
+  const push = (x, y, z, nx, ny, nz, k) => {
+    const base = pos.length / 3;
+    pos.push(x, y, z); nrm.push(nx, ny, nz);
+    _debC.copy(kindCol(k)).multiplyScalar(0.8);
+    col.push(_debC.r, _debC.g, _debC.b);
+    return base;
+  };
+  for (let rz = 0; rz < RUB_CH; rz++) for (let rx = 0; rx < RUB_CH; rx++) {
+    const cx = c0 + rx, cz = r0 + rz;
+    const h = cellH(cx, cz);
+    if (h <= 0.02) continue;
+    const k = cellK(cx, cz);
+    const ax = x0 + rx * RUB, az = z0 + rz * RUB, bx = ax + RUB, bz = az + RUB;
+    // top quad
+    let b = push(ax, h, az, 0, 1, 0, k);
+    push(bx, h, az, 0, 1, 0, k); push(bx, h, bz, 0, 1, 0, k); push(ax, h, bz, 0, 1, 0, k);
+    idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    // skirts down to lower neighbours
+    const skirt = (h1, h2, p1, p2, nx, nz) => {
+      if (h2 >= h1 - 0.01) return;
+      const bb = push(p1[0], h1, p1[1], nx, 0, nz, k);
+      push(p2[0], h1, p2[1], nx, 0, nz, k);
+      push(p2[0], h2, p2[1], nx, 0, nz, k);
+      push(p1[0], h2, p1[1], nx, 0, nz, k);
+      idx.push(bb, bb + 1, bb + 2, bb, bb + 2, bb + 3);
+    };
+    skirt(h, cellH(cx, cz + 1), [ax, bz], [bx, bz], 0, 1);
+    skirt(h, cellH(cx, cz - 1), [bx, az], [ax, az], 0, -1);
+    skirt(h, cellH(cx + 1, cz), [bx, bz], [bx, az], 1, 0);
+    skirt(h, cellH(cx - 1, cz), [ax, az], [ax, bz], -1, 0);
   }
-  p.tall = p.tall || tall;
-  p.mesh.material = p.tall ? pileMatHigh : pileMatLow;
-  p.top = Math.min(p.tall ? 2.4 : 0.8, p.top + (p.tall ? 0.7 : 0.2));
-  p.mesh.scale.set(p.hw * 2, p.top, p.hd * 2);
-  p.mesh.position.set(p.x, p.top / 2, p.z);
-  p.mesh.visible = true;
-  p.alive = true;
+  let m = rubbleMeshes[gci];
+  if (!pos.length) {
+    if (m) { m.visible = false; }
+    return;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeBoundingSphere();
+  if (!m) {
+    m = new THREE.Mesh(geo, rubbleMat);
+    m.castShadow = m.receiveShadow = true;
+    m.frustumCulled = true;
+    scene.add(m);
+    rubbleMeshes[gci] = m;
+  } else {
+    m.geometry.dispose();
+    m.geometry = geo;
+    m.visible = true;
+  }
 }
-function clearPile(p) { p.alive = false; p.mesh.visible = false; }
-function clearAllPiles() { for (const p of piles) clearPile(p); }
+
+function updateRubbleMeshes(budget = 6) {
+  if (!rubbleDirty.size) return;
+  const todo = [...rubbleDirty];
+  rubbleDirty.clear();
+  for (let i = 0; i < todo.length; i++) {
+    if (i >= budget) { for (let j = i; j < todo.length; j++) rubbleDirty.add(todo[j]); break; }
+    rebuildRubbleChunk(todo[i]);
+  }
+}
+
+function resetRubble() {
+  rubbleH.fill(0); rubbleK.fill(0);
+  rubbleDirty.clear();
+  flowActive.clear();
+  for (let i = 0; i < rubbleMeshes.length; i++) {
+    const m = rubbleMeshes[i];
+    if (m) { m.geometry.dispose(); scene.remove(m); rubbleMeshes[i] = null; }
+  }
+  for (let i = 0; i < DEB_MAX; i++) {
+    const d = deb[i];
+    d.on = false;
+    _vm.makeScale(0, 0, 0); _vm.setPosition(0, -999, 0);
+    debMesh.setMatrixAt(i, _vm);
+  }
+  debMesh.instanceMatrix.needsUpdate = true;
+}
+// Cosmetic burst of small fast clods on top of a blast.
+function debrisBurst(pos, n, spread = 2) {
+  for (let i = 0; i < n; i++)
+    spawnClod(pos.x + (random() - 0.5) * spread, Math.max(0.3, pos.y + (random() - 0.5) * spread),
+      pos.z + (random() - 0.5) * spread, (random() - 0.5) * 9, 3 + random() * 8, (random() - 0.5) * 9,
+      0.1 + random() * 0.18, T_BASE);
+}
+
+// Full city reset: restore every building, sweep all rubble and clods.
+function resetCity() {
+  for (const b of buildings) {
+    b.carve.clear(); b.carveKeys.length = 0; b.chunkKeys.clear(); b.keyChunk.clear();
+    b.cutFloors.clear(); b.dead.clear(); b.voxFaces.clear();
+    b.collapsing = false;
+    refreshFloors(b);
+    rebuildBuilding(b);
+  }
+  collapseQ.length = 0;
+  resetRubble();
+}
 
 // One solid-box collision routine for rubble piles and static props alike:
 // stand on it if you're above it, step up if it's low, otherwise get pushed out.
@@ -896,96 +1353,13 @@ function updateRings(dt) {
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 let thudCd = 0;
 
-// A column of voxels with a gap underneath loses its support: everything
-// above the gap starts falling as a group that crumples into rubble.
-// Interior plates and the core hang off the structure, not off columns.
-function colCollapse(b, ix, iz) {
-  let gap = -1, k = 0;
-  for (let ly = 0; ly < b.ny; ly++) {
-    const i = (ly * b.nz + iz) * b.nx + ix;
-    const st = b.state[i];
-    const tp = b.type[i];
-    if (st === ST_EMPTY) { if (gap < 0) gap = ly; continue; }
-    if (gap >= 0) {
-      if (st === ST_INTACT && tp !== 7 && tp !== 8) {
-        b.state[i] = ST_FALL;
-        b.vy[i] = -0.5;
-        b.delay[i] = k * 0.03;                   // the stack lets go top-down
-        b.restY[i] = VOX / 2 + (k % 5) * 0.45 + random() * 0.35;  // crumple to a street-level mound
-        b.vx[i] = (random() - 0.5) * 3.4;
-        b.vz[i] = (random() - 0.5) * 3.4;
-        b.jx[i] = b.jz[i] = 0;
-        b.rx[i] = b.rz[i] = 0;
-        b.hitP[i] = 0; b.bnc[i] = 0;
-        b.ax[i] = (random() - 0.5) * 3.2;
-        b.az[i] = (random() - 0.5) * 3.2;
-        b.fall.push(i);
-        k++;
-      }
-      continue;
-    }
-  }
-}
+// --- destruction (cont.) ---------------------------------------------------------
+const _v4 = new THREE.Vector3();
 
-// Progressive collapse: when a blast undermines the base ring (perimeter and
-// grid columns missing more than a metre of their footing), the facade loses
-// its feet column by column in a wave racing out from the blast, and every
-// floor plate and the service core above the ruined base pancakes down.
-function supportWave(b, point, radius) {
-  let cols = 0, bad = 0;
-  const reach = radius * 2.2;
-  const under = [];
-  for (let iz = 0; iz < b.nz; iz++) for (let ix = 0; ix < b.nx; ix++) {
-    const per = ix === 0 || iz === 0 || ix === b.nx - 1 || iz === b.nz - 1;
-    const grid = (ix % 8) === 4 && (iz % 8) === 4;
-    if (!per && !grid) continue;
-    cols++;
-    let gaps = 0;
-    for (let ly = 0; ly <= 5; ly++) {
-      const i = (ly * b.nz + iz) * b.nx + ix;
-      if (b.state[i] === ST_EMPTY) gaps++;
-    }
-    if (gaps >= 2) bad++;
-    const wx = b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX;
-    const wz = b.cz - b.nz * VOX / 2 + (iz + 0.5) * VOX;
-    const d0 = Math.hypot(wx - point.x, wz - point.z);
-    if (d0 > reach) continue;
-    // The whole damaged panel lets go: failed feet, or enough holes anywhere
-    // in the lower three storeys of the panel.
-    let holes = gaps;
-    if (gaps < 2) {
-      holes = 0;
-      for (let ly = 6; ly <= 14; ly++) {
-        const i = (ly * b.nz + iz) * b.nx + ix;
-        if (b.state[i] === ST_EMPTY) holes++;
-      }
-    }
-    if (gaps >= 2 || holes >= 3) under.push([ix, iz, d0 / 9]);
-  }
-  if (bad < 3 || bad < cols * 0.15) return;      // door openings alone never trip it
-  for (const [ix, iz, d] of under) b.wave.push({ ix, iz, d });
-  // Pancake: plates and core above the ruined base drop with the wave.
-  let k = 0;
-  for (let ly = 6; ly <= b.ny - 3; ly++) {
-    for (let iz = 0; iz < b.nz; iz++) for (let ix = 0; ix < b.nx; ix++) {
-      const i = (ly * b.nz + iz) * b.nx + ix;
-      const tp = b.type[i];
-      if (tp !== 7 && tp !== 8) continue;
-      if (b.state[i] !== ST_INTACT) continue;
-      b.state[i] = ST_FALL;
-      b.vy[i] = -1;
-      b.delay[i] = ly * 0.015 + k * 0.001;
-      b.restY[i] = VOX / 2 + (k % 7) * 0.4 + random() * 0.3;
-      b.vx[i] = (random() - 0.5) * 3; b.vz[i] = (random() - 0.5) * 3;
-      b.jx[i] = b.jz[i] = 0; b.rx[i] = b.rz[i] = 0;
-      b.hitP[i] = 0; b.bnc[i] = 0;
-      b.ax[i] = (random() - 0.5) * 2.4; b.az[i] = (random() - 0.5) * 2.4;
-      b.fall.push(i);
-      k++;
-    }
-  }
-}
-
+// Blasts carve every 10 cm cell of the sphere that holds mass: the core
+// vaporizes, the ring is hurled outward as tumbling clods, and the damage
+// feeds the collapse behaviours — support loss, column failure, crater
+// propagation and compromised-building collapse.
 function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   flashAt(point, radius);
   flashLight.position.copy(point);
@@ -1005,85 +1379,54 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
     emitDust(point, 14, radius * 1.2);
     shockRing(point, radius);
   }
-  for (const d of debrisPool) {                    // shove loose debris outward
-    if (!d.active) continue;
-    const dd = d.mesh.position.distanceTo(point);
-    if (dd < radius * 1.7) {
-      _v2.copy(d.mesh.position).sub(point);
-      if (_v2.lengthSq() > 0.001) _v2.normalize();
-      d.vel.addScaledVector(_v2, (radius * 1.7 - dd) * 5);
-      d.vel.y += 3 + random() * 4;
-      d.ang.set((random() - 0.5) * 14, (random() - 0.5) * 14, (random() - 0.5) * 14);
-    }
-  }
-  // Core of the blast vaporizes voxels; the ring around it gets thrown as
-  // ballistic chunks that arc out and crumple into a pile — rocket impact.
-  let destroyed = 0;
+  const r2 = radius * radius, rv = radius * 0.55;
+  let destroyed = 0, ring = 0;
   const touched = [];
   for (const b of buildings) {
-    if (Math.abs(b.cx - point.x) > radius + b.w || Math.abs(b.cz - point.z) > radius + b.d) continue;
-    const bx = b.cx - b.nx * VOX / 2, bz = b.cz - b.nz * VOX / 2;
-    const ix0 = Math.max(0, Math.floor((point.x - radius - bx) / VOX));
-    const ix1 = Math.min(b.nx - 1, Math.ceil((point.x + radius - bx) / VOX));
-    const iz0 = Math.max(0, Math.floor((point.z - radius - bz) / VOX));
-    const iz1 = Math.min(b.nz - 1, Math.ceil((point.z + radius - bz) / VOX));
-    const ly0 = Math.max(0, Math.floor((point.y - radius) / VOX));
-    const ly1 = Math.min(b.ny - 1, Math.ceil((point.y + radius) / VOX));
-    const ri = radius * 0.55;
-    let hit = false, cix0 = 1e9, cix1 = -1e9, ciz0 = 1e9, ciz1 = -1e9;
-    for (let ly = ly0; ly <= ly1; ly++) for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
-      const i = (ly * b.nz + iz) * b.nx + ix;
-      if (b.state[i] !== ST_INTACT) continue;
-      const vx = bx + (ix + 0.5) * VOX, vz = bz + (iz + 0.5) * VOX;
-      const dx = vx - point.x, dy = b.y[i] - point.y, dz = vz - point.z;
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d > radius) continue;
-      destroyed++; hit = true;
-      if (credit) dmgScore += 20 * mul;
-      cix0 = Math.min(cix0, ix); cix1 = Math.max(cix1, ix);
-      ciz0 = Math.min(ciz0, iz); ciz1 = Math.max(ciz1, iz);
-      if (d < ri) {
-        b.state[i] = ST_EMPTY;
-        voxWrite(b, i);
-        continue;
-      }
-      // launched chunk: velocity away from the blast, scaled by proximity
-      b.state[i] = ST_FALL;
-      const inv = 1 / Math.max(0.15, d);
-      const sp = 4 + (1 - d / radius) * 16;
-      b.vx[i] = dx * inv * sp; b.vz[i] = dz * inv * sp;
-      b.vy[i] = dy * inv * sp * 0.5 + 2.5 + random() * 3;
-      b.jx[i] = b.jz[i] = 0;
-      b.rx[i] = b.rz[i] = 0;
-      b.ax[i] = (random() - 0.5) * 10; b.az[i] = (random() - 0.5) * 10;
-      b.hitP[i] = 0; b.bnc[i] = 0; b.delay[i] = 0;
-      let sup = 0;                                // what the chunk lands on
-      for (let l2 = ly - 1; l2 >= 0; l2--) {
-        const j = (l2 * b.nz + iz) * b.nx + ix;
-        const st2 = b.state[j];
-        if (st2 === ST_INTACT) { sup = (l2 + 1) * VOX; break; }
-        if (st2 === ST_SETTLE || st2 === ST_FALL) { sup = b.y[j] + VOX / 2; break; }
-      }
-      b.restY[i] = sup + VOX / 2 + random() * 0.4;
-      b.fall.push(i);
-      voxWrite(b, i);
-    }
-    if (hit) {
-      for (let ix = cix0; ix <= cix1; ix++) for (let iz = ciz0; iz <= ciz1; iz++) colCollapse(b, ix, iz);
-      supportWave(b, point, radius);
-      touched.push(b);
-    }
+    if (Math.abs(b.cx - point.x) > radius + b.w / 2 + 1 || Math.abs(b.cz - point.z) > radius + b.d / 2 + 1) continue;
+    if (point.y - radius > b.ny * VOX || point.y + radius < 0) continue;
+    const ix0 = Math.max(0, Math.floor((point.x - radius - b.x0) / VOX));
+    const ix1 = Math.min(b.nx - 1, Math.ceil((point.x + radius - b.x0) / VOX));
+    const iz0 = Math.max(0, Math.floor((point.z - radius - b.z0) / VOX));
+    const iz1 = Math.min(b.nz - 1, Math.ceil((point.z + radius - b.z0) / VOX));
+    const iy0 = Math.max(0, Math.floor((point.y - radius) / VOX));
+    const iy1 = Math.min(b.ny - 1, Math.ceil((point.y + radius) / VOX));
+    let hit = false;
+    // Step 2: visit each 10 cm cell once, through its even-corner voxel.
+    for (let iy = iy0 + (iy0 & 1); iy <= iy1; iy += 2)
+      for (let iz = iz0 + (iz0 & 1); iz <= iz1; iz += 2)
+        for (let ix = ix0 + (ix0 & 1); ix <= ix1; ix += 2) {
+          const wx = b.x0 + (ix + 0.5) * VOX, wy = (iy + 0.5) * VOX, wz = b.z0 + (iz + 0.5) * VOX;
+          const dx = wx - point.x, dy = wy - point.y, dz = wz - point.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 > r2) continue;
+          const k = typeAt(b, ix, iy, iz);
+          if (!k || b.carve.has(k10(ix, iy, iz))) continue;
+          carveAt(b, ix, iy, iz);
+          destroyed++; hit = true;
+          if (credit) dmgScore += 20 * mul;
+          const d = Math.sqrt(d2);
+          if (d >= rv) {                           // the ring is thrown, not vaporized
+            ring++;
+            if (ring <= 2200 || (ring & 3) === 0) {
+              const inv = 1 / Math.max(0.2, d);
+              const sp = 3 + (1 - d / radius) * 15;
+              spawnClod(wx, wy, wz, dx * inv * sp, dy * inv * sp * 0.5 + 2 + random() * 3, dz * inv * sp,
+                0.22 + random() * 0.3, k);
+            }
+          }
+        }
+    if (hit) touched.push(b);
   }
   for (const b of touched) {
-    b.mesh.instanceMatrix.needsUpdate = true;
-    voxBounds(b);
+    rebuildBuilding(b);
+    supportCheck(b, point, radius);               // undermined feet -> pancake
+    columnCheck(b);                               // failed columns -> floor drop
   }
+  if (point.y < 2.5) craterCheck(point, radius);  // street blasts propagate
   if (destroyed) {
     _v1.copy(point);
-    debrisBurst(_v1, Math.min(8, 2 + destroyed / 24), radius * 1.2);
-  }
-  for (const p of piles) {
-    if (p.alive && Math.abs(point.x - p.x) < radius + p.hw && Math.abs(point.z - p.z) < radius + p.hd) clearPile(p);
+    debrisBurst(_v1, Math.min(8, 2 + destroyed / 60), radius * 1.2);
   }
   if (hurtPlayer) {
     const d = point.distanceTo(_v3.copy(player.pos).setY(player.pos.y + EYE));
@@ -1093,95 +1436,218 @@ function explode(point, radius, mul = 1, hurtPlayer = true, credit = true) {
   return destroyed;
 }
 
+// A cut deletes one visual level and settles everything above it down a level.
+// Cached voxel faces move with it, so re-place them instead of re-meshing the
+// whole damaged region: drop the faces of the vanished level, shift the rest.
+function shiftCachedFaces(b, h) {
+  for (const [ci, qs] of b.voxFaces) {
+    let moved = false;
+    for (const q of qs) {
+      const y = q.a === 1 ? q.p : q.v0;                  // horizontal faces keep y in p
+      if (y >= h * FH && y + 1 <= (h + 1) * FH) { q.gone = true; moved = true; continue; }
+      if (y >= (h + 1) * FH) {
+        if (q.a === 1) q.p -= FH; else { q.v0 -= FH; q.v1 -= FH; }
+        moved = true;
+      }
+    }
+    if (!moved) continue;
+    const keep = qs.filter(q => !q.gone);
+    if (keep.length) b.voxFaces.set(ci, keep);
+    else b.voxFaces.delete(ci);
+  }
+}
+
+// Progressive collapse queue: storeys let go bottom-up on a staggered timer.
+const collapseQ = [];
+function queueCollapse(b, fromF, toF) {
+  let added = 0;
+  for (let f = fromF; f < toF; f++) {
+    if (b.cutFloors.has(f)) continue;
+    collapseQ.push({ b, f, t: 0.12 + added * 0.3 + random() * 0.14 });
+    added++;
+  }
+  if (added) b.collapsing = true;
+}
+
+// Support loss: a blast that eats the feet of the building lets the storeys
+// above pancake, floor by floor, in a wave racing out from the blast.
+function supportCheck(b, point, radius) {
+  const reach = radius * 1.9;
+  let cols = 0, bad = 0;
+  for (let ix = 10; ix < b.nx - 10; ix += 20) for (let iz = 10; iz < b.nz - 10; iz += 20) {
+    const wx = b.x0 + ix * VOX, wz = b.z0 + iz * VOX;
+    if (Math.hypot(wx - point.x, wz - point.z) > reach) continue;
+    cols++;
+    let solid = 0, gone = 0;
+    for (let iy = 2; iy < 40; iy += 6) for (let jz = -8; jz <= 8; jz += 8) for (let jx = -8; jx <= 8; jx += 8) {
+      if (!typeAt(b, ix + jx, iy, iz + jz)) continue;
+      solid++;
+      if (b.carve.has(k10(ix + jx, iy, iz + jz))) gone++;
+    }
+    if (solid >= 3 && gone / solid > 0.55) bad++;
+  }
+  if (!cols || bad < Math.max(3, cols * 0.18)) return;   // door openings alone never trip it
+  const upTo = Math.min(b.floors, 2 + Math.round((bad / cols) * b.floors * 0.8));
+  queueCollapse(b, 0, Math.max(1, upTo));
+}
+
+// A storey whose support columns are mostly shot away lets that floor drop.
+function columnCheck(b) {
+  for (let v = 0; v < b.nVis; v++) {
+    const f = b.origAt[v];
+    let tot = 0, bad = 0;
+    for (let ix = 34; ix + 12 < b.nx; ix += 80) for (let iz = 34; iz + 12 < b.nz; iz += 80) {
+      let solid = 0, gone = 0;
+      for (let iy = v * FH + 12; iy < v * FH + FH; iy += 8)
+        for (let jz = -4; jz <= 4; jz += 4) for (let jx = -4; jx <= 4; jx += 4) {
+          if (!typeAt(b, ix + jx, iy, iz + jz)) continue;
+          solid++;
+          if (b.carve.has(k10(ix + jx, iy, iz + jz))) gone++;
+        }
+      if (solid < 4) continue;
+      tot++;
+      if (gone / solid > 0.7) bad++;
+    }
+    if (tot >= 2 && bad / tot > 0.5) { queueCollapse(b, f, f + 1); return; }
+  }
+}
+
+// Crater propagation: a street-level blast sends shock through the ground —
+// nearby buildings shake and their feet get eaten, which can cascade further.
+function craterCheck(point, radius) {
+  const reach = radius * 3;
+  for (const b of buildings) {
+    const dx = b.cx - point.x, dz = b.cz - point.z;
+    const d = Math.hypot(dx, dz);
+    if (d > reach + Math.max(b.w, b.d) * 0.5) continue;
+    shake = Math.min(1, shake + 0.1 * Math.max(0, 1 - d / reach));
+    if (b.cutFloors.size) continue;
+    const inv = 1 / Math.max(0.001, d);
+    const ex = b.cx - dx * inv * Math.min(b.w, b.d) * 0.3;
+    const ez = b.cz - dz * inv * Math.min(b.w, b.d) * 0.3;
+    const rr = radius * 0.33, r2 = rr * rr;
+    let hit = false;
+    for (let iy = 0; iy < 30; iy += 2)
+      for (let iz = Math.max(0, Math.floor((ez - rr - b.z0) / VOX)); iz <= Math.min(b.nz - 1, Math.ceil((ez + rr - b.z0) / VOX)); iz += 2)
+        for (let ix = Math.max(0, Math.floor((ex - rr - b.x0) / VOX)); ix <= Math.min(b.nx - 1, Math.ceil((ex + rr - b.x0) / VOX)); ix += 2) {
+          const k = typeAt(b, ix, iy, iz);
+          if (!k || b.carve.has(k10(ix, iy, iz))) continue;
+          const wx = b.x0 + (ix + 0.5) * VOX, wy = (iy + 0.5) * VOX, wz = b.z0 + (iz + 0.5) * VOX;
+          const ddx = wx - ex, ddy = wy - 0.5, ddz = wz - ez;
+          if (ddx * ddx + ddy * ddy + ddz * ddz > r2) continue;
+          carveAt(b, ix, iy, iz);
+          hit = true;
+        }
+    if (hit) {
+      rebuildBuilding(b);
+      columnCheck(b);
+      supportCheck(b, _v4.set(ex, 0.5, ez), rr * 2.2);
+    }
+  }
+}
+
+// One storey lets go: its mass becomes tumbling clods, the floor vanishes from
+// the mesh and everything above settles a storey — staged so a whole building
+// pancakes downward over seconds.
+function demolishFloor(b, f) {
+  if (b.cutFloors.has(f)) return;
+  const v0 = f - b.cutBelow[f];                 // visual level it currently stands at
+  const y0 = v0 * FH;
+  let n = 0;
+  for (let iy = y0 + 2; iy < y0 + FH; iy += 4)
+    for (let iz = 4; iz < b.nz - 4; iz += 6)
+      for (let ix = 4; ix < b.nx - 4; ix += 6) {
+        const k = typeAt(b, ix, iy, iz);
+        if (!k) continue;
+        if (n < 240) {
+          const wx = b.x0 + (ix + 0.5) * VOX, wy = (iy + 0.5) * VOX, wz = b.z0 + (iz + 0.5) * VOX;
+          const ox = wx - b.cx, oz = wz - b.cz;
+          const ol = Math.max(0.5, Math.hypot(ox, oz));
+          spawnClod(wx, wy, wz, ox / ol * (1 + random() * 2), -1 - random() * 2, oz / ol * (1 + random() * 2),
+            0.3 + random() * 0.35, k);
+        }
+        n++;
+      }
+  b.cutFloors.add(f);
+  refreshFloors(b);
+  shiftCachedFaces(b, v0);
+  rebuildMain(b);
+  const near = Math.max(0, 1 - Math.hypot(b.cx - player.pos.x, b.cz - player.pos.z) / 60);
+  _v1.set(b.cx, y0 * VOX + 0.5, b.cz);
+  emitDust(_v1, 8 + ((near * 8) | 0), Math.max(b.w, b.d) * 0.45);
+  shake = Math.min(1, shake + 0.25 * near);
+  if (thudCd <= 0) { thudCd = 0.12; noise(0.3, 0.35, 220); sound(52, 0.5, 'sine', 30, 0.05 + 0.3 * near); }
+}
+
 function updateCollapse(dt) {
   thudCd -= dt;
-  for (const b of buildings) {
-    if (!b.fall.length && !b.wave.length) continue;
-    for (let w = b.wave.length - 1; w >= 0; w--) {   // progressive collapse queue
-      const e = b.wave[w];
-      e.d -= dt;
-      if (e.d <= 0) { colCollapse(b, e.ix, e.iz); b.wave.splice(w, 1); }
+  for (let i = collapseQ.length - 1; i >= 0; i--) {
+    const e = collapseQ[i];
+    e.t -= dt;
+    if (e.t <= 0) {
+      collapseQ.splice(i, 1);
+      demolishFloor(e.b, e.f);
+      if (!collapseQ.some(q => q.b === e.b)) e.b.collapsing = false;
     }
-    if (!b.fall.length) continue;
-    for (let f = b.fall.length - 1; f >= 0; f--) {
-      const i = b.fall[f];
-      if (b.delay[i] > 0) { b.delay[i] -= dt; continue; }
-      b.vy[i] -= 26 * dt;
-      b.y[i] += b.vy[i] * dt;
-      b.jx[i] += b.vx[i] * dt;
-      b.jz[i] += b.vz[i] * dt;
-      b.rx[i] += b.ax[i] * dt;
-      b.rz[i] += b.az[i] * dt;
-      const ix = i % b.nx, iz = ((i / b.nx) | 0) % b.nz;
-      const x = b.cx - b.nx * VOX / 2 + (ix + 0.5) * VOX + b.jx[i];
-      const z = b.cz - b.nz * VOX / 2 + (iz + 0.5) * VOX + b.jz[i];
-      // A voxel sweeping through your head hurts and shoves you sideways.
-      if (!b.hitP[i] && Math.abs(player.pos.x - x) < 0.7 && Math.abs(player.pos.z - z) < 0.7 &&
-          b.y[i] - VOX / 2 < player.pos.y + EYE + 0.2 && b.y[i] + VOX / 2 > player.pos.y) {
-        b.hitP[i] = 1;
-        _v2.set(x, b.y[i], z);
-        hurt(25, _v2);
-        emitDust(_v2, 5, 1.6);
-      }
-      voxWrite(b, i);
-      if (b.y[i] <= b.restY[i]) {
-        if (!b.bnc[i] && b.vy[i] < -6) {          // one bounce off the pile below
-          b.bnc[i] = 1;
-          b.y[i] = b.restY[i];
-          b.vy[i] = -b.vy[i] * 0.26;
-          b.vx[i] *= 0.55; b.vz[i] *= 0.55;
-          b.ax[i] *= 0.6; b.az[i] *= 0.6;
-        } else {
-          b.y[i] = b.restY[i];
-          b.state[i] = ST_SETTLE;
-          b.fall.splice(f, 1);
-          b.rx[i] = (random() - 0.5) * 0.7;       // rubble lands tilted, not stacked
-          b.rz[i] = (random() - 0.5) * 0.7;
-          voxWrite(b, i);
-          _v1.set(x, b.y[i], z);
-          emitDust(_v1, 2, 0.9);
-          shake = Math.min(1, shake + 0.1 * Math.max(0, 1 - player.pos.distanceTo(_v1) / 40));
-          if (thudCd <= 0) { thudCd = 0.09; noise(0.16, 0.2, 280); }
-        }
-      }
-    }
-    b.mesh.instanceMatrix.needsUpdate = true;
-    voxBounds(b);
   }
+  updateDebris(dt);
+  updateRubbleFlow(dt);
+  updateRubbleMeshes(5);
 }
 
-// Rebuild: hold X and nearby destroyed voxels pop back into place.
+// Rebuild: hold X and nearby destruction pops back into place — carved voxels,
+// demolished storeys and settled rubble all restore.
 function updateRebuild(dt) {
   rebuildT -= dt;
-  if (isHeld('rebuild') && rebuildT <= 0) {
-    rebuildT = 0.2;
-    let restored = 0;
-    const touched = [];
-    for (const b of buildings) {
-      if (Math.hypot(b.cx - player.pos.x, b.cz - player.pos.z) > 40) continue;
-      for (let t = 0; t < 8 && restored < 10; t++) {
-        const i = (random() * b.state.length) | 0;
-        const st = b.state[i];
-        if (b.slot[i] < 0 || (st !== ST_EMPTY && st !== ST_SETTLE)) continue;
-        b.state[i] = ST_INTACT;
-        b.y[i] = b.home[i];
-        b.rx[i] = b.rz[i] = 0;
-        b.vx[i] = b.vz[i] = b.vy[i] = 0;
-        b.delay[i] = 0; b.bnc[i] = 0; b.jx[i] = b.jz[i] = 0;
-        const f = b.fall.indexOf(i);
-        if (f >= 0) b.fall.splice(f, 1);
-        voxWrite(b, i);
-        restored++;
-        if (!touched.includes(b)) touched.push(b);
+  if (!isHeld('rebuild') || rebuildT > 0) return;
+  rebuildT = 0.18;
+  let restored = 0;
+  const touched = [];
+  for (const b of buildings) {
+    if (Math.hypot(b.cx - player.pos.x, b.cz - player.pos.z) > 45) continue;
+    const before = restored;
+    while (b.carveKeys.length && restored < 16) {
+      const t = (random() * b.carveKeys.length) | 0;
+      const k = b.carveKeys[t];
+      b.carveKeys.splice(t, 1);
+      b.carve.delete(k);
+      const ci = b.keyChunk.get(k);
+      if (ci !== undefined) {
+        b.keyChunk.delete(k);
+        const ks = b.chunkKeys.get(ci);
+        const j = ks ? ks.indexOf(k) : -1;
+        if (j >= 0) ks.splice(j, 1);
+        if (ks && !ks.length) { b.chunkKeys.delete(ci); b.dead.delete(ci); b.voxFaces.delete(ci); }
       }
+      restored++;
     }
-    if (restored) {
-      for (const b of touched) { b.mesh.instanceMatrix.needsUpdate = true; voxBounds(b); }
-      sound(280 + random() * 240, 0.09, 'triangle', 720, 0.06);
+    if (b.cutFloors.size && restored < 24) {
+      const fs = [...b.cutFloors];
+      b.cutFloors.delete(fs[(random() * fs.length) | 0]);
+      refreshFloors(b);
+      b.voxFaces.clear();   // stack un-compacted: dead-chunk faces need re-sampling
+      restored += 3;
     }
+    for (let i = collapseQ.length - 1; i >= 0; i--) if (collapseQ[i].b === b) collapseQ.splice(i, 1);
+    b.collapsing = false;
+    if (restored > before) touched.push(b);
+  }
+  // Sweep settled rubble away in a radius around the player.
+  const pr = 3.5;
+  const c0x = Math.floor((player.pos.x - pr - RUB_MIN) / RUB), c1x = Math.floor((player.pos.x + pr - RUB_MIN) / RUB);
+  const c0z = Math.floor((player.pos.z - pr - RUB_MIN) / RUB), c1z = Math.floor((player.pos.z + pr - RUB_MIN) / RUB);
+  for (let cz = c0z; cz <= c1z; cz++) for (let cx = c0x; cx <= c1x; cx++) {
+    if (cx < 0 || cz < 0 || cx >= RUB_N || cz >= RUB_N) continue;
+    const idx = cz * RUB_N + cx;
+    if (rubbleH[idx] > 0) { rubbleH[idx] = 0; markRubbleDirty(cx, cz); restored++; }
+  }
+  for (const b of touched) rebuildBuilding(b);
+  if (restored) {
+    sound(280 + random() * 240, 0.09, 'triangle', 720, 0.06);
+    _v1.set(player.pos.x, 0.4, player.pos.z);
+    emitDust(_v1, 3, 1.4);
   }
 }
-
 // --- rounds, day-to-night and rival crews -------------------------------------------
 // Rounds run five minutes: day over the city, then night falls for the last 45
 // seconds. Most damage wins the round; the city rebuilds and the next one starts.
@@ -1281,7 +1747,7 @@ function updateBots(dt) {
       _v1.y = 0;
       const d = _v1.length();
       if (d < 1.4) {
-        b.score += explode(_v2.set(b.pos.x, 1.6, b.pos.z), 3.5, 1, false, false) * 2500;
+        b.score += explode(_v2.set(b.pos.x, 1.6, b.pos.z), 3.5, 1, false, false) * 500;
         b.idle = 3 + random() * 4;
         pickBotTarget(b);
       } else {
@@ -1341,9 +1807,7 @@ function applyDayNight(k) {
 }
 
 function rebuildCity() {
-  resetVoxels();
-  clearAllPiles();
-  for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
+  resetCity();
   for (const c of charges) { c.active = false; c.mesh.visible = false; c.mat.emissiveIntensity = 0.3; }
   train.x = -78; train.leaving = false; train.respawnT = 0;
   for (const car of train.cars) { car.alive = true; car.mesh.visible = true; }
@@ -1432,22 +1896,15 @@ function updateRockets(dt) {
     if (random() < 0.35) emitFire(r.pos, 1, 0.15, 1.2);
     _v1.copy(r.pos).add(r.vel);
     r.mesh.lookAt(_v1);
-    let boom = r.pos.y <= 0.18;
+    let boom = r.pos.y <= groundHeight(r.pos.x, r.pos.z) + 0.15;
     if (!boom && (Math.abs(r.pos.x) > 85 || Math.abs(r.pos.z) > 85 || r.pos.y > 95 || r.life <= 0)) { killRocket(r); continue; }
     if (!boom) {
       for (const b of buildings) {
         if (Math.abs(b.cx - r.pos.x) > b.w / 2 + 1 || Math.abs(b.cz - r.pos.z) > b.d / 2 + 1) continue;
-        const bx = b.cx - b.nx * VOX / 2, bz = b.cz - b.nz * VOX / 2;
-        const cxI = Math.floor((r.pos.x - bx) / VOX), czI = Math.floor((r.pos.z - bz) / VOX);
-        for (let iz = Math.max(0, czI - 1); iz <= Math.min(b.nz - 1, czI + 1) && !boom; iz++)
-          for (let ix = Math.max(0, cxI - 1); ix <= Math.min(b.nx - 1, cxI + 1); ix++)
-            for (let ly = 0; ly < b.ny && !boom; ly++) {
-              const i = (ly * b.nz + iz) * b.nx + ix;
-              const st = b.state[i];
-              if (st !== ST_INTACT && st !== ST_SETTLE) continue;
-              if (Math.abs(r.pos.x - (bx + (ix + 0.5) * VOX)) < 0.55 && Math.abs(r.pos.z - (bz + (iz + 0.5) * VOX)) < 0.55 &&
-                  Math.abs(r.pos.y - b.y[i]) < 0.55) { boom = true; break; }
-            }
+        const ix = Math.floor((r.pos.x - b.x0) / VOX), iy = Math.floor(r.pos.y / VOX), iz = Math.floor((r.pos.z - b.z0) / VOX);
+        for (let dy = -3; dy <= 3 && !boom; dy++) for (let dz = -3; dz <= 3 && !boom; dz++) for (let dx = -3; dx <= 3; dx++) {
+          if (solidAt(b, ix + dx, iy + dy, iz + dz)) { boom = true; break; }
+        }
         if (boom) break;
       }
     }
@@ -1631,7 +2088,7 @@ function updateTrain(dt) {
 // --- the heist: safe, beacon, extraction ------------------------------------------
 let safeMesh, safeBeacon, towerAntennaLight, extractionRing, extractionDisc, carryView;
 const extraction = new THREE.Vector3(-48, 0, -48);
-const TOWER_TOP = 45.5;   // roof deck height: 15 storeys of 3 m + slab
+const TOWER_TOP = 45.9;   // roof deck height: 15 storeys of 3 m + the 0.9 m deck slab
 
 function buildHeistProps() {
   safeMesh = new THREE.Group();
@@ -1779,48 +2236,87 @@ function updatePlayer(dt) {
     for (const b of buildings) {
       if (Math.abs(b.cx - player.pos.x) > b.w / 2 + 2 || Math.abs(b.cz - player.pos.z) > b.d / 2 + 2) continue;
       if (player.pos.y > b.ny * VOX + 1) continue;
-      const bx = b.cx - b.nx * VOX / 2, bz = b.cz - b.nz * VOX / 2;
-      const ix0 = Math.max(0, Math.floor((player.pos.x - 0.35 - bx) / VOX)), ix1 = Math.min(b.nx - 1, Math.floor((player.pos.x + 0.35 - bx) / VOX));
-      const iz0 = Math.max(0, Math.floor((player.pos.z - 0.35 - bz) / VOX)), iz1 = Math.min(b.nz - 1, Math.floor((player.pos.z + 0.35 - bz) / VOX));
-      const lyA = player.pos.y - 0.6, lyB = player.pos.y + 2.3;
+      const ix0 = Math.max(0, Math.floor((player.pos.x - 0.35 - b.x0) / VOX)), ix1 = Math.min(b.nx - 1, Math.floor((player.pos.x + 0.35 - b.x0) / VOX));
+      const iz0 = Math.max(0, Math.floor((player.pos.z - 0.35 - b.z0) / VOX)), iz1 = Math.min(b.nz - 1, Math.floor((player.pos.z + 0.35 - b.z0) / VOX));
+      const iy0 = Math.max(0, Math.floor((player.pos.y - 0.6) / VOX)), iy1 = Math.min(b.ny - 1, Math.floor((player.pos.y + 1.85) / VOX));
+      // First pass: collect overlapping voxels. A lip whose top is within step
+      // height and open above is a step to climb, not a wall to bounce off —
+      // that is what door thresholds and slab edges are. Only real faces push.
+      let lift = -1;
+      const pushes = [];
       for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
-        // Scan the whole column: settled rubble sits outside its home layer.
-        for (let ly = 0; ly < b.ny; ly++) {
-          const i = (ly * b.nz + iz) * b.nx + ix;
-          const st = b.state[i];
-          if (st !== ST_INTACT && st !== ST_SETTLE) continue;
-          const vx = bx + (ix + 0.5) * VOX, vy = b.y[i], vz = bz + (iz + 0.5) * VOX;
-          if (vy + VOX / 2 < lyA || vy - VOX / 2 > lyB) continue;
-          const dx = VOX / 2 + 0.35 - Math.abs(player.pos.x - vx);
-          const dy = VOX / 2 + 0.9 - Math.abs(player.pos.y + 0.9 - vy);
-          const dz = VOX / 2 + 0.35 - Math.abs(player.pos.z - vz);
-          if (dx <= 0 || dy <= 0 || dz <= 0) continue;
-          if (dx < dy && dx < dz) {
-            player.pos.x += (player.pos.x >= vx ? 1 : -1) * dx;
-            player.vel.x = 0;
-          } else if (dy < dz) {
-            if (player.pos.y + 0.9 > vy) {
-              player.pos.y += dy;
-              if (player.vel.y < 0) {
-                if (player.vel.y < -16) hurt((-player.vel.y - 16) * 3.5, null);
-                player.vel.y = 0;
-                player.grounded = true;
-              }
-            } else {
-              player.pos.y -= dy;
-              player.vel.y = Math.min(player.vel.y, 0);
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const k = typeAt(b, ix, iy, iz);
+          if (!k || b.carve.has(k10(ix, iy, iz))) continue;
+          const vy = (iy + 0.5) * VOX;
+          const top = vy + VOX / 2;
+          const ak = typeAt(b, ix, iy + 1, iz);
+          const aboveSolid = ak !== 0 && !b.carve.has(k10(ix, iy + 1, iz));
+          if (!aboveSolid && top <= player.pos.y + 0.56 && top > player.pos.y + 0.001 && player.vel.y <= 0.01) {
+            if (top > lift) lift = top;
+            continue;
+          }
+          pushes.push([b.x0 + (ix + 0.5) * VOX, vy, b.z0 + (iz + 0.5) * VOX]);
+        }
+      }
+      if (lift > 0) {                                       // step up onto slabs and ledges
+        player.pos.y = lift;
+        player.vel.y = Math.max(player.vel.y, 0);
+        player.grounded = true;
+        continue;
+      }
+      // Push out one voxel at a time, re-testing overlap from the current
+      // position: a wall column stacked in the AABB must nudge, not catapult.
+      for (const [vx, vy, vz] of pushes) {
+        const dx = VOX / 2 + 0.35 - Math.abs(player.pos.x - vx);
+        const dy = VOX / 2 + 0.9 - Math.abs(player.pos.y + 0.9 - vy);
+        const dz = VOX / 2 + 0.35 - Math.abs(player.pos.z - vz);
+        if (dx <= 0 || dy <= 0 || dz <= 0) continue;
+        if (dx < dy && dx < dz) {
+          player.pos.x += (player.pos.x >= vx ? 1 : -1) * dx;
+          player.vel.x = 0;
+        } else if (dy < dz) {
+          if (player.pos.y + 0.9 > vy) {
+            player.pos.y += dy;
+            if (player.vel.y < 0) {
+              if (player.vel.y < -16) hurt((-player.vel.y - 16) * 3.5, null);
+              player.vel.y = 0;
+              player.grounded = true;
             }
           } else {
-            player.pos.z += (player.pos.z >= vz ? 1 : -1) * dz;
-            player.vel.z = 0;
+            player.pos.y -= dy;
+            player.vel.y = Math.min(player.vel.y, 0);
           }
+        } else {
+          player.pos.z += (player.pos.z >= vz ? 1 : -1) * dz;
+          player.vel.z = 0;
         }
       }
     }
   }
 
-  // Rubble mounds and district props: low tops you step onto, tall ones you walk around.
-  for (const p of piles) collideSolid(p);
+  // Rubble heightfield: settled debris is ground you climb a step at a time;
+  // slopes steeper than a step slide you back down.
+  const gy = groundHeight(player.pos.x, player.pos.z);
+  if (player.pos.y <= gy + 0.02 && player.vel.y <= 0) {
+    if (gy - player.pos.y <= 0.56) {
+      player.pos.y = gy;
+      player.vel.y = 0;
+      player.grounded = true;
+    }
+  } else if (gy > player.pos.y + 0.56) {
+    const e = 0.3;
+    const gx = (groundHeight(player.pos.x + e, player.pos.z) - groundHeight(player.pos.x - e, player.pos.z)) / (2 * e);
+    const gz = (groundHeight(player.pos.x, player.pos.z + e) - groundHeight(player.pos.x, player.pos.z - e)) / (2 * e);
+    const gl = Math.hypot(gx, gz);
+    if (gl > 0.01) {
+      const push = Math.min(0.25, 5 * dt * gl);
+      player.pos.x -= (gx / gl) * push;
+      player.pos.z -= (gz / gl) * push;
+    }
+  }
+
+  // District props: low tops you step onto, tall ones you walk around.
   for (const p of props) collideSolid(p);
 
   if (player.pos.y < 0) {
@@ -1995,7 +2491,6 @@ function build() {
   scene.add(new THREE.Points(starGeo, starMat));
 
   genCity();
-  buildVoxMesh();
   buildDebris();
   buildFlashes();
   buildRockets();
@@ -2012,9 +2507,7 @@ function build() {
 }
 
 function reset() {
-  resetVoxels();
-  clearAllPiles();
-  for (const d of debrisPool) { d.active = false; d.mesh.visible = false; }
+  resetCity();
   for (const f of flashPool) { f.active = false; f.mesh.visible = false; }
   for (const r of rockets) killRocket(r);
   for (const c of charges) { c.active = false; c.mesh.visible = false; c.mat.emissiveIntensity = 0.3; }
@@ -2078,7 +2571,6 @@ function update(dt) {
 }
 
 function draw(dt) {
-  updateDebris(dt);
   updateFlashes(dt);
 
   const now = performance.now();
@@ -2161,6 +2653,7 @@ function show(next) {
 }
 
 function startRound() {
+  if (!cityReady) return;
   reset();
   _stepPressed.clear();
   _stepClicks.clear();

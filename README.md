@@ -50,18 +50,22 @@ python3 -m http.server 8000
 - **The money train** runs a fixed loop on rails through the south street. Rockets or
   charges wreck its cars for **$85,000** each; wreck them all and it speeds off, then
   comes back whole.
-- **Demolition** is the sandbox half: every building is a shell of half-metre
-  voxels — slab bands, a regular grid of windows with piers, corner columns, a
-  cornice course, a roof parapet — with a real interior inside: floor plates
-  every storey on a 4 m grid of support columns and beams, a service core and
-  walk-in entrances, so a blown hole (or the front door) reveals framed space
-  you can walk through. The blast core vaporizes voxels and the ring around it
-  is thrown as ballistic chunks that arc out and crumple into a pile; columns
-  that lose their feet collapse top-down into rubble you can climb and stand on.
-  Undermine a facade enough and a progressive support wave takes the whole
-  damaged panel down column by column while the floor plates pancake into a
-  street-level mound. Demolition charges (`K`) hit twice as hard and every
-  destroyed voxel pays out. Hold `X` near the damage to rebuild.
+- **Demolition** is the sandbox half: every building is a shell of true
+  5-centimetre voxels — slab bands, a regular grid of windows with piers, corner
+  columns, a cornice course, a roof parapet — with a real interior inside: floor
+  plates every storey on a 4 m grid of support columns and beams, a service core
+  and walk-in entrances you step over the threshold into, so a blown hole (or
+  the front door) reveals framed space you can walk through. The blast core
+  vaporizes voxels and the ring around it is thrown as tumbling debris clods
+  that bounce once and settle into the rubble field. Collapse is structural,
+  not scripted: undercut a building's base columns and a support wave takes it
+  down storey by storey; blow a street-level crater and the shockwave undercuts
+  whatever stands nearby; gut enough columns on one floor and that storey drops;
+  and every pile of rubble spreads at its angle of repose until it is climbable.
+  Demolished storeys pancake — the standing tower settles down onto the wreck —
+  and settled rubble is real ground you climb a step at a time. Demolition
+  charges (`K`) hit twice as hard and every destroyed voxel pays out. Hold `X`
+  near the damage to rebuild.
 - **Rounds & rivals:** five minutes a round. Daylight fades to night over the last
   stretch (lit windows and bloom take over), two rival crews walk the streets in
   powered exo-suits blasting facades for their own damage score, and when the
@@ -75,14 +79,18 @@ python3 -m http.server 8000
 ## Tech notes
 
 - Single `index.html`; three.js 0.180 vendored beside it (`three.min.js`, MIT).
-- Buildings are hollow voxel shells with interiors, one frustum-culled
-  `InstancedMesh` per building holding only its solid voxels (per-voxel color,
-  a per-instance `aLit` attribute feeding window glow and an `aInt` attribute
-  feeding a faint interior light through the standard shader, plus a low ambient
-  fill so shaded interiors stay readable); blast chunks, the progressive
-  support-wave collapse, settled rubble, player collision and the grapple
-  proxies are all hand-rolled — no physics engine. The shadow map refreshes at
-  2 Hz instead of every frame.
+- Buildings are hollow 5 cm voxel shells with interiors, rendered with a hybrid
+  chunked mesh: intact walls are merged into a few big quads per chunk (so the
+  whole city stays cheap), and only the voxels around damage are re-meshed at
+  full 5 cm detail in a second mesh per building. Vertex attributes carry the
+  per-voxel colour, a window-glow flag feeding bloom at night and a faint
+  interior fill so shaded halls stay readable. Debris is one global
+  `InstancedMesh` of tumbling clods; rubble is a city-wide half-metre heightfield
+  that is the single source of truth for ground height, player collision and
+  angle-of-repose flow. Support waves, storey drops, crater undercutting,
+  storey compaction, player collision and the grapple proxies are all
+  hand-rolled — no physics engine. The shadow map refreshes at 2 Hz instead of
+  every frame.
 - Custom particle engine: two pooled point clouds (additive fire/sparks, alpha
   smoke/dust) with a point-sprite shader, shockwave rings, muzzle flash, rocket
   smoke trails and collapse dust. Explosions shove loose debris around.
@@ -98,9 +106,10 @@ python3 -m http.server 8000
   so the sun glints move.
 - Fixed-timestep simulation (120 Hz), seeded RNG, synthesized Web Audio sound,
   pointer-lock mouse look with arrow-key fallback.
-- Headless-tested (`omarchy agent look page`): title, combat, grapple, carry, win,
-  lose, pause, rebuild, rounds, day-to-night, rival crews and both new districts all
-  verified with no console errors.
+- Headless-tested with a Playwright harness driving the page directly: title, combat,
+  grapple, carry, win, lose, pause, rebuild, rounds, day-to-night, rival crews, both
+  districts, walk-in entrances, collapse cascades and rubble settling all verified
+  with zero console errors.
 
 ## Credits
 
